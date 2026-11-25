@@ -14,7 +14,8 @@ FROM gcr.io/distroless/static
 
 LABEL authors="Pierre Marguerie"
 
-COPY --from=builder /app/main /main
+# On PATH so `docker compose exec <service> lumaely pair` works.
+COPY --from=builder /app/main /usr/local/bin/lumaely
 
-ENTRYPOINT ["/main"]
+ENTRYPOINT ["lumaely"]
 CMD ["serve"]

@@ -24,6 +24,8 @@ src/
 Dockerfile          production image
 Dockerfile.dev      dev image with live reload
 docker-compose.yml  production stack
+deploy/self-hosted/ self-hosting compose.yml and .env.example
+src/cmd/pairclient/ test client playing the app for pairing (not shipped)
 docker-compose-dev.yml
 go.mod  go.sum  README.md  .env.sample
 ```
@@ -188,6 +190,7 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `SERVER_SECRET` | random per start | Keeps fake login salts stable and keys emailed-code hashes; required in production. |
 | `PUBLIC_URL` | empty | Self-hosted only. Empty: local mode, HTTPS on `HTTPS_PORT` with a self-signed certificate. Set: domain mode, plain HTTP on 8080 behind your reverse proxy. |
 | `HTTPS_PORT` | `8443` | Local-mode HTTPS port. |
+| `LAN_ADDRESS` | empty (auto-detect) | Local mode: host IP or hostname on the home network, used in the `pair` QR code. Needed under Docker. |
 | `DATA_DIR` | `/data` | Local-mode certificate folder (`tls/cert.pem`, `tls/key.pem`), created on first start and reused; keep it in a volume. |
 | `STORAGE_QUOTA_BYTES` | 5 GiB in cloud mode, 0 (unlimited) in self-hosted | Per-account file quota. Previews are not counted; each is at most 256 KiB and, when the quota is not 0, at most the size of its file. |
 | `MAIL_DRIVER` | `log` | Email sending; `log` writes emails to the server log, `scaleway` sends through Scaleway Transactional Email. |
@@ -210,6 +213,81 @@ The binary takes one command:
 | `pair [--user userN \| --new-user] [--plain]` | Self-hosted only. Shows a QR code and a one-time code (10 minutes) that link a device. No flag: `user0`. `--user userN`: another device of that account. `--new-user`: the next account. Keys: `q` quit (code invalidated), `r` new code. `--plain`, or no terminal, prints once and waits. `pair --help` has examples. |
 | `devices [--user userN] [--revoke ID]` | Self-hosted only. Lists paired devices (label, device, platform, paired, last seen) or revokes one: its session and device secret are deleted. |
 | `version` | Prints the version. |
+
+## Self-hosting
+
+Runs your own Lumaely server with Docker Compose: the API, Postgres and MinIO. Files are in [deploy/self-hosted](deploy/self-hosted).
+
+```mermaid
+flowchart LR
+  Phone[Lumaely app] -->|local mode: https://LAN_ADDRESS:8443, pinned certificate| API[lumaely]
+  Phone -->|domain mode: https://PUBLIC_URL| Proxy[your reverse proxy] -->|http :8080| API
+  API --> DB[(postgres_data)]
+  API --> S3[(minio_data)]
+  API --- Data[(lumaely_data: certificate)]
+```
+
+### Install
+
+```bash
+mkdir lumaely && cd lumaely && curl -fsSLO https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/compose.yml && curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/.env.example -o .env
+docker compose up -d
+```
+
+Edit `.env` between the two commands; the server refuses to start while a secret contains `change-me`:
+
+| Variable | Value |
+|---|---|
+| `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | each from `openssl rand -hex 32` |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain (`https://diary.example.org`): domain mode, your reverse proxy terminates TLS and forwards to port 8080. |
+| `LAN_ADDRESS` | local mode: this computer's IP or hostname on your home network (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux). The container cannot see it; empty means auto-detect, which gives the container's address under Docker. |
+| `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
+
+### Pair a device
+
+```bash
+docker compose exec lumaely lumaely pair
+```
+
+Scan the QR code from the app (Lumaely → My own server), or type the code. The first device creates `user0` and its diary password.
+
+| Command | Pairs |
+|---|---|
+| `lumaely pair` | a device of `user0` |
+| `lumaely pair --user user1` | another device of `user1`; the app asks for that diary's password |
+| `lumaely pair --new-user` | a device for a new account (`user1`, `user2`, …) |
+| `lumaely pair --help` | every case with examples |
+
+Add `--plain` when the terminal cannot show the live screen.
+
+### Devices
+
+```bash
+docker compose exec lumaely lumaely devices              # every paired device
+docker compose exec lumaely lumaely devices --revoke ID  # signs that device out for good
+```
+
+### Update
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Migrations run at start. The certificate stays in `lumaely_data`, so paired devices keep trusting the server.
+
+### Back up
+
+| Volume | Holds |
+|---|---|
+| `postgres_data` | accounts, records (encrypted) |
+| `minio_data` | files (encrypted) |
+| `lumaely_data` | local-mode certificate; losing it means pairing every device again |
+
+Keep `.env` too: the database and storage need the same passwords.
+
+### Test client
+
+`src/cmd/pairclient` plays the app for testing (not in the image): `go run ./src/cmd/pairclient --help`. It pairs from a `lumaely://pair` link, checks the server proof, pins the certificate, then `whoami`, `relogin` and `push-sample`. To try the stack from a checkout: `docker compose -f deploy/self-hosted/compose.yml --env-file <env> up -d --build`.
 
 ## Tests
 

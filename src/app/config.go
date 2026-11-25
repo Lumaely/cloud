@@ -32,6 +32,8 @@ type Config struct {
 	PublicURL string
 	DataDir   string
 	HTTPSPort string
+	// Host address on the home network; a container cannot detect it.
+	LANAddress string
 }
 
 func loadConfig() (Config, error) {
@@ -60,9 +62,10 @@ func loadConfig() (Config, error) {
 			Region:    getEnv("MINIO_REGION", "us-east-1"),
 			UseSSL:    getEnvBool("MINIO_USE_SSL", false),
 		},
-		PublicURL: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"),
-		DataDir:   getEnv("DATA_DIR", "/data"),
-		HTTPSPort: getEnv("HTTPS_PORT", "8443"),
+		PublicURL:  strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"),
+		DataDir:    getEnv("DATA_DIR", "/data"),
+		HTTPSPort:  getEnv("HTTPS_PORT", "8443"),
+		LANAddress: strings.TrimSpace(os.Getenv("LAN_ADDRESS")),
 	}
 
 	switch cfg.Mode {
