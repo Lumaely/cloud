@@ -97,6 +97,9 @@ func (h *Handler) fingerprint() string {
 	return h.Settings.CertFingerprint()
 }
 
+// pairIssueLock is an arbitrary advisory lock key owned by IssuePairCode.
+const pairIssueLock = 7_270_041
+
 // IssuePairCode makes a code for userLabel (default user0, created on finish) or, with newUser, the next free label.
 // It replaces any earlier code of that label.
 func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser bool) (code, label string, expires time.Time, err error) {
@@ -111,13 +114,22 @@ func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser b
 		return "", "", time.Time{}, err
 	}
 	defer tx.Rollback()
+	// Serializes issuers so two --new-user runs never pick the same label.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, pairIssueLock); err != nil {
+		return "", "", time.Time{}, err
+	}
 
 	var userID sql.NullString
 	switch {
 	case newUser:
 		err = tx.QueryRowContext(ctx, `
 			SELECT 'user' || COALESCE(MAX(substring(label FROM 5)::int) + 1, 0)
-			FROM users WHERE label ~ '^user[0-9]+$'
+			FROM (
+				SELECT label FROM users
+				UNION ALL
+				SELECT label FROM pair_codes WHERE expires_at > NOW()
+			) taken
+			WHERE label ~ '^user[0-9]+$'
 		`).Scan(&label)
 	case userLabel == "":
 		label = defaultLabel

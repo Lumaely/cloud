@@ -359,6 +359,46 @@ func TestIntegrationPairTargets(t *testing.T) {
 	}
 }
 
+func TestIntegrationPairNewUserSkipsPendingLabels(t *testing.T) {
+	s := newSelfHosted(t, "")
+	if _, label := s.issue("", false); label != "user0" {
+		t.Fatalf("pair label = %q", label)
+	}
+	if _, label := s.issue("", true); label != "user1" {
+		t.Errorf("--new-user after pending user0 = %q", label)
+	}
+}
+
+func TestIntegrationPairNewUserConcurrent(t *testing.T) {
+	s := newSelfHosted(t, "")
+	const runs = 32
+	labels := make(chan string, runs)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range runs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, label, _, err := s.h.IssuePairCode(context.Background(), "", true)
+			if err != nil {
+				t.Error(err)
+			}
+			labels <- label
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(labels)
+	seen := map[string]bool{}
+	for l := range labels {
+		if seen[l] {
+			t.Errorf("label %q issued twice", l)
+		}
+		seen[l] = true
+	}
+}
+
 func TestIntegrationPairProofsBindFingerprint(t *testing.T) {
 	s := newSelfHosted(t, strings.Repeat("11", 32))
 	code, _ := s.issue("", false)
