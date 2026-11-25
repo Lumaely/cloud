@@ -230,16 +230,20 @@ flowchart LR
 ### Install
 
 ```bash
-mkdir lumaely && cd lumaely && curl -fsSLO https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/compose.yml && curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/.env.example -o .env
-docker compose up -d
+git clone https://github.com/Lumaely/cloud.git lumaely && cd lumaely/deploy/self-hosted
+cp .env.example .env
+# fill .env (table below)
+docker compose up -d --build
 ```
 
-Edit `.env` between the two commands; the server refuses to start while a secret contains `change-me`:
+A two-command `curl` install, with no checkout, becomes available once the `ghcr.io/lumaely/cloud` image is published.
+
+Fill `.env` before `up`; the server refuses to start while a secret contains `change-me`:
 
 | Variable | Value |
 |---|---|
 | `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | each from `openssl rand -hex 32` |
-| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain (`https://diary.example.org`): domain mode, your reverse proxy terminates TLS and forwards to port 8080. |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain (`https://diary.example.org`): domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, change it in `compose.yml`. |
 | `LAN_ADDRESS` | local mode: this computer's IP or hostname on your home network (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux). The container cannot see it; empty means auto-detect, which gives the container's address under Docker. |
 | `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
 
@@ -270,7 +274,7 @@ docker compose exec lumaely lumaely devices --revoke ID  # signs that device out
 ### Update
 
 ```bash
-docker compose pull && docker compose up -d
+git pull && docker compose up -d --build
 ```
 
 Migrations run at start. The certificate stays in `lumaely_data`, so paired devices keep trusting the server.
