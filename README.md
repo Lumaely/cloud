@@ -184,8 +184,11 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `DATABASE_URL` | empty | Full Postgres URL; replaces the `DB_*` values. Host only: Compose blanks it in containers. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `localhost`, `5432`, `Admin`, dev password, `Lumaely-db` | Postgres connection. |
 | `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_BUCKET`, `MINIO_REGION`, `MINIO_USE_SSL` | `localhost:9000`, `minioadmin`, `minioadmin`, `journal-attachments`, `us-east-1`, `false` | S3 storage. |
-| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (no email routes, no quota). |
+| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (no email routes, no `POST /users/register`, no quota, sessions never expire). Self-hosted refuses to start when `SERVER_SECRET`, the database password or `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` is empty, a default or contains `change-me`. |
 | `SERVER_SECRET` | random per start | Keeps fake login salts stable and keys emailed-code hashes; required in production. |
+| `PUBLIC_URL` | empty | Self-hosted only. Empty: local mode, HTTPS on `HTTPS_PORT` with a self-signed certificate. Set: domain mode, plain HTTP on 8080 behind your reverse proxy. |
+| `HTTPS_PORT` | `8443` | Local-mode HTTPS port. |
+| `DATA_DIR` | `/data` | Local-mode certificate folder (`tls/cert.pem`, `tls/key.pem`), created on first start and reused; keep it in a volume. |
 | `STORAGE_QUOTA_BYTES` | 5 GiB in cloud mode, 0 (unlimited) in self-hosted | Per-account file quota. Previews are not counted; each is at most 256 KiB and, when the quota is not 0, at most the size of its file. |
 | `MAIL_DRIVER` | `log` | Email sending; `log` writes emails to the server log, `scaleway` sends through Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION` | empty, empty, `fr-par` | Scaleway credentials; required when `MAIL_DRIVER=scaleway`. |

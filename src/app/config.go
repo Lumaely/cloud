@@ -4,9 +4,11 @@ import (
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const defaultQuotaBytes = 5 << 30
@@ -26,6 +28,10 @@ type Config struct {
 	Mail           services.MailConfig
 	TrustedProxies []string
 	S3             services.S3Config
+	// Self-hosted: empty serves local HTTPS on HTTPSPort; set means plain HTTP behind the user's proxy.
+	PublicURL string
+	DataDir   string
+	HTTPSPort string
 }
 
 func loadConfig() (Config, error) {
@@ -54,12 +60,18 @@ func loadConfig() (Config, error) {
 			Region:    getEnv("MINIO_REGION", "us-east-1"),
 			UseSSL:    getEnvBool("MINIO_USE_SSL", false),
 		},
+		PublicURL: strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"),
+		DataDir:   getEnv("DATA_DIR", "/data"),
+		HTTPSPort: getEnv("HTTPS_PORT", "8443"),
 	}
 
 	switch cfg.Mode {
 	case handlers.ModeCloud:
 		cfg.StorageQuota = defaultQuotaBytes
 	case handlers.ModeSelfHosted:
+		if err := cfg.checkSecrets(); err != nil {
+			return cfg, err
+		}
 	default:
 		return cfg, fmt.Errorf("SERVER_MODE must be %q or %q", handlers.ModeCloud, handlers.ModeSelfHosted)
 	}
@@ -71,6 +83,48 @@ func loadConfig() (Config, error) {
 		cfg.StorageQuota = n
 	}
 	return cfg, nil
+}
+
+// checkSecrets refuses empty, default and .env.example placeholder secrets.
+func (c Config) checkSecrets() error {
+	dbPassword := c.DBPassword
+	if c.DatabaseURL != "" {
+		u, err := url.Parse(c.DatabaseURL)
+		if err != nil {
+			return fmt.Errorf("DATABASE_URL is invalid")
+		}
+		dbPassword, _ = u.User.Password()
+	}
+	for _, s := range []struct{ name, value string }{
+		{"SERVER_SECRET", c.ServerSecret},
+		{"DB_PASSWORD", dbPassword},
+		{"MINIO_ROOT_USER", c.S3.AccessKey},
+		{"MINIO_ROOT_PASSWORD", c.S3.SecretKey},
+	} {
+		if isPlaceholder(s.value) {
+			return fmt.Errorf("%s must be set to a random value (openssl rand -hex 32)", s.name)
+		}
+	}
+	return nil
+}
+
+// isPlaceholder matches "", the built-in defaults and any "change me" spelling.
+func isPlaceholder(v string) bool {
+	norm := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == ' ' {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, v)
+	return norm == "" || norm == "minioadmin" || strings.Contains(norm, "changeme")
+}
+
+// listenAddr serves local HTTPS only in self-hosted mode without PUBLIC_URL.
+func (c Config) listenAddr() (addr string, useTLS bool) {
+	if c.Mode == handlers.ModeSelfHosted && c.PublicURL == "" {
+		return ":" + c.HTTPSPort, true
+	}
+	return ":8080", false
 }
 
 // PostgresDSN prefers DATABASE_URL over the DB_* parts.

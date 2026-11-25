@@ -6,6 +6,7 @@ import (
 	"cloud/src/services"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -88,7 +89,17 @@ func serve(version string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: ":8080", Handler: router}
+	addr, useTLS := cfg.listenAddr()
+	srv := &http.Server{Addr: addr, Handler: router}
+	if useTLS {
+		cert, err := loadOrCreateCert(cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("local TLS certificate: %w", err)
+		}
+		setServedCert(&cert)
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, certFingerprint())
+	}
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
 	pruned := make(chan struct{})
 	go func() {
@@ -99,7 +110,13 @@ func serve(version string) error {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	served := make(chan error, 1)
-	go func() { served <- srv.ListenAndServe() }()
+	go func() {
+		if useTLS {
+			served <- srv.ListenAndServeTLS("", "")
+		} else {
+			served <- srv.ListenAndServe()
+		}
+	}()
 
 	select {
 	case err := <-served:

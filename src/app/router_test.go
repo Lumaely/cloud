@@ -70,11 +70,21 @@ func TestRouterRegistersRoutes(t *testing.T) {
 	}
 }
 
-func TestRouterSelfHostedHasNoEmailRoutes(t *testing.T) {
-	for _, route := range routes(newTestRouter(t, handlers.ModeSelfHosted)) {
-		if strings.HasPrefix(route, "POST /users/erase/") || route == "POST /users/register/start" {
-			t.Errorf("%s registered in self-hosted mode", route)
-		}
+func TestRouterSelfHostedRoutes(t *testing.T) {
+	got := routes(newTestRouter(t, handlers.ModeSelfHosted))
+
+	want := append([]string{
+		"GET /health", "POST /feedback",
+		"POST /users/login/params", "POST /users/login",
+		"POST /users/recover/start", "POST /users/recover/finish",
+	}, protectedRoutes...)
+	for _, col := range collectionPaths {
+		want = append(want, "PUT /"+col+"/:id", "DELETE /"+col+"/:id")
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("routes =\n%v\nwant\n%v", got, want)
 	}
 }
 

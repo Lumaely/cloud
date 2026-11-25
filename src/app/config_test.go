@@ -11,6 +11,7 @@ var configEnvKeys = []string{
 	"DATABASE_URL", "MIGRATIONS_DIR", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME",
 	"SERVER_MODE", "SERVER_SECRET", "STORAGE_QUOTA_BYTES", "MAIL_DRIVER", "SCW_SECRET_KEY", "SCW_PROJECT_ID", "SCW_REGION", "TRUSTED_PROXIES",
 	"MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET", "MINIO_REGION", "MINIO_USE_SSL",
+	"PUBLIC_URL", "DATA_DIR", "HTTPS_PORT",
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -28,6 +29,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		DBHost: "localhost", DBPort: "5432", DBUser: "Admin",
 		DBPassword: "LumaelyPasswordChangeMePlz", DBName: "Lumaely-db",
 		Mode: handlers.ModeCloud, StorageQuota: 5 << 30,
+		DataDir: "/data", HTTPSPort: "8443",
 		Mail: services.MailConfig{Driver: "log", Region: "fr-par"},
 		S3: services.S3Config{
 			Endpoint: "localhost:9000", AccessKey: "minioadmin", SecretKey: "minioadmin",
@@ -43,7 +45,10 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("DB_HOST", "db")
 	t.Setenv("SERVER_MODE", handlers.ModeSelfHosted)
-	t.Setenv("SERVER_SECRET", "s")
+	setStrongSecrets(t)
+	t.Setenv("PUBLIC_URL", "https://diary.example.org")
+	t.Setenv("DATA_DIR", "/var/lumaely")
+	t.Setenv("HTTPS_PORT", "9443")
 	t.Setenv("TRUSTED_PROXIES", "10.0.0.1, 10.0.0.0/8 ,")
 	t.Setenv("MINIO_ENDPOINT", "s3:9000")
 	t.Setenv("MINIO_USE_SSL", "true")
@@ -53,14 +58,80 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DBHost != "db" || cfg.Mode != handlers.ModeSelfHosted || cfg.StorageQuota != 0 || cfg.ServerSecret != "s" {
+	if cfg.DBHost != "db" || cfg.Mode != handlers.ModeSelfHosted || cfg.StorageQuota != 0 || cfg.ServerSecret != strongSecret {
 		t.Errorf("config not read from env: %+v", cfg)
 	}
 	if !reflect.DeepEqual(cfg.TrustedProxies, []string{"10.0.0.1", "10.0.0.0/8"}) {
 		t.Errorf("TrustedProxies = %v", cfg.TrustedProxies)
 	}
+	if cfg.PublicURL != "https://diary.example.org" || cfg.DataDir != "/var/lumaely" || cfg.HTTPSPort != "9443" {
+		t.Errorf("self-hosted config not read from env: %+v", cfg)
+	}
 	if cfg.S3.Endpoint != "s3:9000" || !cfg.S3.UseSSL {
 		t.Errorf("s3 config not read from env: %+v", cfg.S3)
+	}
+}
+
+const strongSecret = "3f9a1c0e8b7d6a5f4e3d2c1b0a9f8e7d"
+
+func setStrongSecrets(t *testing.T) {
+	for _, k := range []string{"SERVER_SECRET", "DB_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"} {
+		t.Setenv(k, strongSecret)
+	}
+}
+
+func TestLoadConfigSelfHostedRefusesWeakSecrets(t *testing.T) {
+	weak := []string{"", "change-me", "CHANGE_ME_please", "LumaelyPasswordChangeMePlz", "minioadmin"}
+	for _, key := range []string{"SERVER_SECRET", "DB_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"} {
+		for _, value := range weak {
+			clearConfigEnv(t)
+			t.Setenv("SERVER_MODE", handlers.ModeSelfHosted)
+			setStrongSecrets(t)
+			t.Setenv(key, value)
+			if _, err := loadConfig(); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+	}
+}
+
+func TestLoadConfigSelfHostedChecksDatabaseURLPassword(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("SERVER_MODE", handlers.ModeSelfHosted)
+	setStrongSecrets(t)
+	t.Setenv("DB_PASSWORD", "")
+	t.Setenv("DATABASE_URL", "postgres://u:change-me@db/lumaely")
+	if _, err := loadConfig(); err == nil {
+		t.Error("placeholder DATABASE_URL password accepted")
+	}
+	t.Setenv("DATABASE_URL", "postgres://u:"+strongSecret+"@db/lumaely")
+	if _, err := loadConfig(); err != nil {
+		t.Errorf("strong DATABASE_URL password refused: %v", err)
+	}
+}
+
+func TestLoadConfigCloudKeepsDefaultSecrets(t *testing.T) {
+	clearConfigEnv(t)
+	if _, err := loadConfig(); err != nil {
+		t.Errorf("cloud mode refused defaults: %v", err)
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	cases := []struct {
+		cfg     Config
+		addr    string
+		wantTLS bool
+	}{
+		{Config{Mode: handlers.ModeCloud, HTTPSPort: "8443"}, ":8080", false},
+		{Config{Mode: handlers.ModeSelfHosted, HTTPSPort: "8443", PublicURL: "https://d.example"}, ":8080", false},
+		{Config{Mode: handlers.ModeSelfHosted, HTTPSPort: "8443"}, ":8443", true},
+		{Config{Mode: handlers.ModeSelfHosted, HTTPSPort: "9443"}, ":9443", true},
+	}
+	for _, tc := range cases {
+		if addr, useTLS := tc.cfg.listenAddr(); addr != tc.addr || useTLS != tc.wantTLS {
+			t.Errorf("listenAddr(%+v) = %s, %v; want %s, %v", tc.cfg, addr, useTLS, tc.addr, tc.wantTLS)
+		}
 	}
 }
 
