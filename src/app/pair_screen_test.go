@@ -48,6 +48,9 @@ func TestRenderPairScreenGolden(t *testing.T) {
 	replaced.Replaced = true
 	plain := localScreen(70)
 	plain.Live = false
+	dockerWide, dockerNarrow := localScreen(120), localScreen(70)
+	dockerWide.URL, dockerNarrow.URL = "https://172.18.0.4:8443", "https://172.18.0.4:8443"
+	dockerWide.UnreachableIP, dockerNarrow.UnreachableIP = "172.18.0.4", "172.18.0.4"
 
 	cases := map[string]pairScreen{
 		"local_wide":          localScreen(120),
@@ -59,6 +62,8 @@ func TestRenderPairScreenGolden(t *testing.T) {
 		"expired":             expired,
 		"plain":               plain,
 		"replaced":            replaced,
+		"docker_wide":         dockerWide,
+		"docker_narrow":       dockerNarrow,
 	}
 	for name, s := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -96,6 +101,17 @@ func TestRenderPairScreenLayout(t *testing.T) {
 	}
 	if !strings.Contains(narrow, "Code 7K3M-Q9XA-2HPD · expires in 09:41\n") {
 		t.Errorf("code line missing:\n%s", narrow)
+	}
+}
+
+func TestInContainer(t *testing.T) {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		t.Skip("running in a container")
+	}
+	for ip, want := range map[string]bool{"172.18.0.4": true, "172.31.255.1": true, "172.32.0.1": false, "192.168.1.20": false, "nas.local": false} {
+		if got := inContainer(ip); got != want {
+			t.Errorf("inContainer(%q) = %v", ip, got)
+		}
 	}
 }
 

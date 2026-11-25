@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -158,7 +159,11 @@ func pairBase(cfg Config, version string) (pairScreen, error) {
 		return s, fmt.Errorf("local TLS certificate: %w", err)
 	}
 	s.Fingerprint = fingerprint(cert)
-	s.URL = "https://" + net.JoinHostPort(cfg.lanHost(), cfg.HTTPSPort)
+	host := cfg.lanHost()
+	if cfg.LANAddress == "" && inContainer(host) {
+		s.UnreachableIP = host
+	}
+	s.URL = "https://" + net.JoinHostPort(host, cfg.HTTPSPort)
 	s.ServerUp = probe(pinnedClient(s.Fingerprint), "https://127.0.0.1:"+cfg.HTTPSPort+"/health") == nil
 	return s, nil
 }
@@ -206,6 +211,17 @@ func (c Config) lanHost() string {
 		return c.LANAddress
 	}
 	return lanIP()
+}
+
+var dockerBridge = netip.MustParsePrefix("172.16.0.0/12")
+
+// inContainer guesses that ip is a container address a phone can't reach.
+func inContainer(ip string) bool {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	a, err := netip.ParseAddr(ip)
+	return err == nil && dockerBridge.Contains(a)
 }
 
 // lanIP is the source address of the default route; UDP dial sends nothing.

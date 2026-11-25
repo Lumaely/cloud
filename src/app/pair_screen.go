@@ -12,18 +12,19 @@ import (
 
 // pairScreen is everything the pairing screen shows; renderPairScreen draws it.
 type pairScreen struct {
-	Domain      string // domain mode host; "" means local mode
-	Version     string
-	URL         string
-	ServerUp    bool
-	CertUntil   time.Time // domain mode; zero = couldn't confirm
-	Fingerprint string    // local mode, hex
-	Code        string
-	Remaining   time.Duration
-	Paired      *pairedDevice
-	Replaced    bool // another lumaely pair reissued or cancelled this code
-	Width       int
-	Live        bool // keys active; plain mode otherwise
+	Domain        string // domain mode host; "" means local mode
+	Version       string
+	URL           string
+	ServerUp      bool
+	CertUntil     time.Time // domain mode; zero = couldn't confirm
+	Fingerprint   string    // local mode, hex
+	UnreachableIP string    // local mode: auto-detected container address
+	Code          string
+	Remaining     time.Duration
+	Paired        *pairedDevice
+	Replaced      bool // another lumaely pair reissued or cancelled this code
+	Width         int
+	Live          bool // keys active; plain mode otherwise
 }
 
 type pairedDevice struct{ Name, Label string }
@@ -94,8 +95,11 @@ func pairChecklist(s pairScreen) []string {
 		}
 	} else {
 		lines = append(lines,
-			"[!] Reachable only on your network: "+s.URL,
-			"[✓] Server identity "+shortFingerprint(s.Fingerprint))
+			"[!] Reachable only on your network: "+s.URL)
+		if s.UnreachableIP != "" {
+			lines = append(lines, "[!] Set LAN_ADDRESS in .env: your phone can't reach "+s.UnreachableIP)
+		}
+		lines = append(lines, "[✓] Server identity "+shortFingerprint(s.Fingerprint))
 	}
 	lines = append(lines, "")
 	done := s.Paired != nil
