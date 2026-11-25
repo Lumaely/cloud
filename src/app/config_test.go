@@ -11,7 +11,7 @@ var configEnvKeys = []string{
 	"DATABASE_URL", "MIGRATIONS_DIR", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME",
 	"SERVER_MODE", "SERVER_SECRET", "STORAGE_QUOTA_BYTES", "MAIL_DRIVER", "SCW_SECRET_KEY", "SCW_PROJECT_ID", "SCW_REGION", "TRUSTED_PROXIES",
 	"MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET", "MINIO_REGION", "MINIO_USE_SSL",
-	"PUBLIC_URL", "DATA_DIR", "HTTPS_PORT",
+	"PUBLIC_URL", "DATA_DIR", "HTTPS_PORT", "LAN_ADDRESS",
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -49,6 +49,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("PUBLIC_URL", "https://diary.example.org")
 	t.Setenv("DATA_DIR", "/var/lumaely")
 	t.Setenv("HTTPS_PORT", "9443")
+	t.Setenv("LAN_ADDRESS", " 192.168.1.20 ")
 	t.Setenv("TRUSTED_PROXIES", "10.0.0.1, 10.0.0.0/8 ,")
 	t.Setenv("MINIO_ENDPOINT", "s3:9000")
 	t.Setenv("MINIO_USE_SSL", "true")
@@ -64,7 +65,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	if !reflect.DeepEqual(cfg.TrustedProxies, []string{"10.0.0.1", "10.0.0.0/8"}) {
 		t.Errorf("TrustedProxies = %v", cfg.TrustedProxies)
 	}
-	if cfg.PublicURL != "https://diary.example.org" || cfg.DataDir != "/var/lumaely" || cfg.HTTPSPort != "9443" {
+	if cfg.PublicURL != "https://diary.example.org" || cfg.DataDir != "/var/lumaely" || cfg.HTTPSPort != "9443" || cfg.LANAddress != "192.168.1.20" {
 		t.Errorf("self-hosted config not read from env: %+v", cfg)
 	}
 	if cfg.S3.Endpoint != "s3:9000" || !cfg.S3.UseSSL {
@@ -217,5 +218,14 @@ func TestServerSecret(t *testing.T) {
 	}
 	if a, b := serverSecret(""), serverSecret(""); len(a) != 32 || string(a) == string(b) {
 		t.Error("fallback secret is not random")
+	}
+}
+
+func TestLANHostPrefersLANAddress(t *testing.T) {
+	if got := (Config{LANAddress: "nas.home"}).lanHost(); got != "nas.home" {
+		t.Errorf("lanHost = %q, want nas.home", got)
+	}
+	if got := (Config{}).lanHost(); got != lanIP() {
+		t.Errorf("lanHost without LAN_ADDRESS = %q, want detected %q", got, lanIP())
 	}
 }

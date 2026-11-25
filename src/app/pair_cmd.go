@@ -158,7 +158,7 @@ func pairBase(cfg Config, version string) (pairScreen, error) {
 		return s, fmt.Errorf("local TLS certificate: %w", err)
 	}
 	s.Fingerprint = fingerprint(cert)
-	s.URL = "https://" + lanIP() + ":" + cfg.HTTPSPort
+	s.URL = "https://" + net.JoinHostPort(cfg.lanHost(), cfg.HTTPSPort)
 	s.ServerUp = probe(pinnedClient(s.Fingerprint), "https://127.0.0.1:"+cfg.HTTPSPort+"/health") == nil
 	return s, nil
 }
@@ -199,6 +199,13 @@ func certExpiry(publicURL string) time.Time {
 		return time.Time{}
 	}
 	return resp.TLS.PeerCertificates[0].NotAfter
+}
+
+func (c Config) lanHost() string {
+	if c.LANAddress != "" {
+		return c.LANAddress
+	}
+	return lanIP()
 }
 
 // lanIP is the source address of the default route; UDP dial sends nothing.
