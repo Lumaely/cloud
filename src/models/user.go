@@ -8,6 +8,7 @@ import (
 type User struct {
 	UserID     string    `json:"user_id"`
 	Email      *string   `json:"email"`
+	Label      *string   `json:"label,omitempty"`
 	DiaryEpoch int       `json:"diary_epoch"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -121,4 +122,53 @@ type EraseConfirmRequest struct {
 type StorageUsage struct {
 	UsedBytes  int64 `json:"used_bytes"`
 	QuotaBytes int64 `json:"quota_bytes"`
+}
+
+// SelfHostedLoginParamsRequest is POST /users/login/params in self-hosted mode.
+type SelfHostedLoginParamsRequest struct {
+	Label string `json:"label" binding:"required,max=64"`
+}
+
+// SelfHostedLoginRequest is POST /users/login in self-hosted mode: the device secret binds it to a paired device.
+type SelfHostedLoginRequest struct {
+	Label        string  `json:"label" binding:"required,max=64"`
+	DeviceSecret []byte  `json:"device_secret" binding:"required"`
+	AuthKey      []byte  `json:"auth_key" binding:"required"`
+	Device       *Device `json:"device"`
+}
+
+type PairHelloRequest struct {
+	Lookup   string `json:"lookup" binding:"required,max=128"`
+	AppNonce []byte `json:"app_nonce" binding:"required"`
+}
+
+type PairHelloResponse struct {
+	ServerNonce []byte          `json:"server_nonce"`
+	ServerProof []byte          `json:"server_proof"`
+	Label       string          `json:"label"`
+	HasKeys     bool            `json:"has_keys"`
+	KDFSalt     []byte          `json:"kdf_salt,omitempty"`
+	KDFParams   json.RawMessage `json:"kdf_params,omitempty"`
+}
+
+// PairFinishRequest carries the key bundle for a first device, or a proof of the password (or recovery key) otherwise.
+type PairFinishRequest struct {
+	Lookup             string          `json:"lookup" binding:"required,max=128"`
+	AppNonce           []byte          `json:"app_nonce" binding:"required"`
+	ServerNonce        []byte          `json:"server_nonce" binding:"required"`
+	ClientProof        []byte          `json:"client_proof" binding:"required"`
+	Device             *Device         `json:"device"`
+	AuthKey            []byte          `json:"auth_key"`
+	RecoveryAuthKey    []byte          `json:"recovery_auth_key"`
+	KDFSalt            []byte          `json:"kdf_salt"`
+	KDFParams          json.RawMessage `json:"kdf_params"`
+	WrappedKeyPassword []byte          `json:"wrapped_key_password"`
+	WrappedKeyRecovery []byte          `json:"wrapped_key_recovery"`
+}
+
+type PairFinishResponse struct {
+	Token        string    `json:"token"`
+	DeviceSecret []byte    `json:"device_secret"`
+	User         User      `json:"user"`
+	Keys         KeyBundle `json:"keys"`
 }

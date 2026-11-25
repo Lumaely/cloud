@@ -30,7 +30,7 @@ const (
 	maxCodeAttempts    = 5
 	challengeRecovery  = "recovery"
 	defaultKDFParams   = `{"alg":"argon2id","m":65536,"t":3,"p":1}`
-	userColumns        = `user_id, email, diary_epoch, created_at`
+	userColumns        = `user_id, email, label, diary_epoch, created_at`
 	keyBundleColumns   = `kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery`
 	errInvalidLogin    = "Invalid email or password"
 	errInvalidRecovery = "Invalid email or recovery key"
@@ -59,6 +59,11 @@ func (h *Handler) hashKey(key []byte) (string, error) {
 }
 
 func (h *Handler) createSession(ctx context.Context, q queryer, userID string, device *models.Device) (string, error) {
+	return h.createDeviceSession(ctx, q, userID, device, "")
+}
+
+// createDeviceSession stores secretHash (empty for none) with the session; self-hosted sessions skip the per-user cap.
+func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID string, device *models.Device, secretHash string) (string, error) {
 	rawToken, tokenHash, err := h.Auth.GenerateSessionToken()
 	if err != nil {
 		return "", err
@@ -68,12 +73,16 @@ func (h *Handler) createSession(ctx context.Context, q queryer, userID string, d
 	}
 	var sessionID string
 	err = q.QueryRowContext(ctx, `
-		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform)
-		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''))
+		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform, device_secret_hash)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''))
 		RETURNING session_id
-	`, userID, tokenHash, h.sessionExpiry(), device.Name, device.Platform).Scan(&sessionID)
+	`, userID, tokenHash, h.sessionExpiry(), device.Name, device.Platform, secretHash).Scan(&sessionID)
 	if err != nil {
 		return "", err
+	}
+	// Self-hosted: a device leaves only by explicit revoke.
+	if h.Settings.Mode == ModeSelfHosted {
+		return rawToken, nil
 	}
 	if err := pruneSessions(ctx, q, userID, sessionID); err != nil {
 		return "", err
@@ -105,7 +114,7 @@ func pruneSessions(ctx context.Context, q queryer, userID, newID string) error {
 }
 
 func scanUser(row interface{ Scan(...any) error }, u *models.User, extra ...any) error {
-	return row.Scan(append([]any{&u.UserID, &u.Email, &u.DiaryEpoch, &u.CreatedAt}, extra...)...)
+	return row.Scan(append([]any{&u.UserID, &u.Email, &u.Label, &u.DiaryEpoch, &u.CreatedAt}, extra...)...)
 }
 
 func loadAccount(ctx context.Context, q queryer, userID string) (models.User, models.KeyBundle, error) {
@@ -237,6 +246,10 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 
 // LoginParams answers unknown emails with a stable fake salt so it can't reveal which accounts exist.
 func (h *Handler) LoginParams(c *gin.Context) {
+	if h.Settings.Mode == ModeSelfHosted {
+		h.labelLoginParams(c)
+		return
+	}
 	var req models.LoginParamsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)
@@ -265,6 +278,10 @@ func (h *Handler) fakeSalt(email string) []byte {
 }
 
 func (h *Handler) Login(c *gin.Context) {
+	if h.Settings.Mode == ModeSelfHosted {
+		h.labelLogin(c)
+		return
+	}
 	var req models.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)

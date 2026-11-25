@@ -100,17 +100,24 @@ paths:
   /users/login/params:
     post:
       operationId: loginParams
-      description: Unknown emails get a stable fake salt.
+      description: Unknown emails (cloud) or labels (self-hosted) get a stable fake salt.
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [email]
-              properties:
-                email: { type: string, format: email }
+              oneOf:
+                - type: object
+                  description: Cloud mode.
+                  required: [email]
+                  properties:
+                    email: { type: string, format: email }
+                - type: object
+                  description: Self-hosted mode.
+                  required: [label]
+                  properties:
+                    label: { type: string, maxLength: 64 }
       responses:
         "200":
           description: KDF parameters of the account.
@@ -128,18 +135,29 @@ paths:
   /users/login:
     post:
       operationId: login
+      description: Self-hosted mode takes a label and the device secret from pairing, 10 per minute per label, and gives that device's session a new token.
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [email, auth_key]
-              properties:
-                email: { type: string, format: email }
-                auth_key: { $ref: "#/components/schemas/Key32" }
-                device: { $ref: "#/components/schemas/Device" }
+              oneOf:
+                - type: object
+                  description: Cloud mode.
+                  required: [email, auth_key]
+                  properties:
+                    email: { type: string, format: email }
+                    auth_key: { $ref: "#/components/schemas/Key32" }
+                    device: { $ref: "#/components/schemas/Device" }
+                - type: object
+                  description: Self-hosted mode.
+                  required: [label, device_secret, auth_key]
+                  properties:
+                    label: { type: string, maxLength: 64 }
+                    device_secret: { $ref: "#/components/schemas/Key32" }
+                    auth_key: { $ref: "#/components/schemas/Key32" }
+                    device: { $ref: "#/components/schemas/Device" }
       responses:
         "200": { $ref: "#/components/responses/Auth" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -149,6 +167,7 @@ paths:
   /users/recover/start:
     post:
       operationId: recoverStart
+      description: Cloud mode only.
       security: []
       requestBody:
         required: true
@@ -178,7 +197,7 @@ paths:
   /users/recover/finish:
     post:
       operationId: recoverFinish
-      description: Sets a new password and signs out every other device.
+      description: Cloud mode only. Sets a new password and signs out every other device.
       security: []
       requestBody:
         required: true
@@ -242,6 +261,82 @@ paths:
         "200": { $ref: "#/components/responses/Auth" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /pair/hello:
+    post:
+      operationId: pairHello
+      description: Self-hosted only. Derivations in API.md "Pairing code".
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lookup, app_nonce]
+              properties:
+                lookup: { type: string, description: "hex HKDF of the code" }
+                app_nonce: { $ref: "#/components/schemas/Key32" }
+      responses:
+        "200":
+          description: Server proof and the target account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server_nonce, server_proof, label, has_keys]
+                properties:
+                  server_nonce: { $ref: "#/components/schemas/Key32" }
+                  server_proof: { $ref: "#/components/schemas/Key32" }
+                  label: { type: string }
+                  has_keys: { type: boolean }
+                  kdf_salt: { type: string, format: byte }
+                  kdf_params: { $ref: "#/components/schemas/KDFParams" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /pair/finish:
+    post:
+      operationId: pairFinish
+      description: Self-hosted only. Consumes the code. First device sends the full key bundle; an account with keys sends auth_key, or recovery_auth_key with a new password bundle.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lookup, app_nonce, server_nonce, client_proof]
+              properties:
+                lookup: { type: string }
+                app_nonce: { $ref: "#/components/schemas/Key32" }
+                server_nonce: { $ref: "#/components/schemas/Key32" }
+                client_proof: { $ref: "#/components/schemas/Key32" }
+                device: { $ref: "#/components/schemas/Device" }
+                auth_key: { $ref: "#/components/schemas/Key32" }
+                recovery_auth_key: { $ref: "#/components/schemas/Key32" }
+                kdf_salt: { type: string, format: byte }
+                kdf_params: { $ref: "#/components/schemas/KDFParams" }
+                wrapped_key_password: { type: string, format: byte }
+                wrapped_key_recovery: { type: string, format: byte }
+      responses:
+        "200":
+          description: Device paired; device_secret is returned once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, device_secret, user, keys]
+                properties:
+                  token: { type: string }
+                  device_secret: { $ref: "#/components/schemas/Key32" }
+                  user: { $ref: "#/components/schemas/User" }
+                  keys: { $ref: "#/components/schemas/KeyBundle" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /users/me:
@@ -636,6 +731,7 @@ components:
       properties:
         user_id: { type: string, format: uuid }
         email: { type: [string, "null"] }
+        label: { type: string, description: "Self-hosted only." }
         diary_epoch: { type: integer }
         created_at: { type: string, format: date-time }
     Session:

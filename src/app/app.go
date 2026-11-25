@@ -79,10 +79,11 @@ func serve(version string) error {
 
 	authService := services.NewAuthService()
 	h := handlers.NewHandler(db, authService, storage, mailer, emails, handlers.Settings{
-		Version:      version,
-		Mode:         cfg.Mode,
-		StorageQuota: cfg.StorageQuota,
-		ServerSecret: serverSecret(cfg.ServerSecret),
+		Version:         version,
+		Mode:            cfg.Mode,
+		StorageQuota:    cfg.StorageQuota,
+		ServerSecret:    serverSecret(cfg.ServerSecret),
+		CertFingerprint: certFingerprint,
 	})
 
 	router, err := NewRouter(h, db, authService, cfg.TrustedProxies)
