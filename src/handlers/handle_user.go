@@ -71,7 +71,7 @@ func (h *Handler) createSession(ctx context.Context, q queryer, userID string, d
 		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform)
 		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''))
 		RETURNING session_id
-	`, userID, tokenHash, time.Now().Add(sessionTTL), device.Name, device.Platform).Scan(&sessionID)
+	`, userID, tokenHash, h.sessionExpiry(), device.Name, device.Platform).Scan(&sessionID)
 	if err != nil {
 		return "", err
 	}
@@ -81,13 +81,22 @@ func (h *Handler) createSession(ctx context.Context, q queryer, userID string, d
 	return rawToken, nil
 }
 
+// sessionExpiry is nil in self-hosted mode: those sessions never expire.
+func (h *Handler) sessionExpiry() *time.Time {
+	if h.Settings.Mode == ModeSelfHosted {
+		return nil
+	}
+	t := time.Now().Add(sessionTTL)
+	return &t
+}
+
 // pruneSessions drops expired sessions and keeps newID plus the most recently seen others, up to maxSessionsPerUser.
 func pruneSessions(ctx context.Context, q queryer, userID, newID string) error {
 	_, err := q.ExecContext(ctx, `
 		DELETE FROM user_sessions
 		WHERE user_id = $1 AND (expires_at <= NOW() OR session_id IN (
 			SELECT session_id FROM user_sessions
-			WHERE user_id = $1 AND expires_at > NOW() AND session_id <> $3
+			WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > NOW()) AND session_id <> $3
 			ORDER BY last_seen_at DESC, created_at DESC
 			OFFSET $2
 		))
@@ -516,7 +525,7 @@ func (h *Handler) ListSessions(c *gin.Context) {
 	rows, err := h.DB.QueryContext(c.Request.Context(), `
 		SELECT session_id, device_name, platform, created_at, last_seen_at, session_id = $2
 		FROM user_sessions
-		WHERE user_id = $1 AND expires_at > NOW()
+		WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > NOW())
 		ORDER BY last_seen_at DESC, created_at DESC
 	`, c.GetString("userID"), c.GetString("sessionID"))
 	if err != nil {

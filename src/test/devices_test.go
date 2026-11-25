@@ -1,11 +1,13 @@
 package test
 
 import (
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"cloud/src/handlers"
 	"cloud/src/models"
 )
 
@@ -277,4 +279,64 @@ func TestIntegrationSignInNeverPrunesItsOwnSession(t *testing.T) {
 	token := s.loginOn(a, "New", "ios")
 
 	expect(t, s.do(http.MethodGet, "/users/me", token, nil), http.StatusOK)
+}
+
+func TestIntegrationSessionWithoutExpiryStaysValid(t *testing.T) {
+	s := newStack(t, 0)
+	a := s.register("forever@test.local")
+	if _, err := s.db.Exec(`UPDATE user_sessions SET expires_at = NULL WHERE user_id = $1`, a.userID); err != nil {
+		t.Fatal(err)
+	}
+
+	expect(t, s.do(http.MethodGet, "/users/me", a.token, nil), http.StatusOK)
+	s.loginOn(a, "Other", "ios")
+	if got := s.sessions(a.token); len(got) != 2 {
+		t.Errorf("sessions = %d, want 2", len(got))
+	}
+}
+
+func TestIntegrationSelfHostedSessionNeverExpires(t *testing.T) {
+	s := newStackMode(t, 0, handlers.ModeSelfHosted)
+	a := s.register("solo@test.local")
+	var expires sql.NullTime
+	if err := s.db.QueryRow(`SELECT expires_at FROM user_sessions WHERE user_id = $1`, a.userID).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	if expires.Valid {
+		t.Errorf("self-hosted session expires at %v", expires.Time)
+	}
+}
+
+func TestIntegrationPairingSchema(t *testing.T) {
+	s := newStackMode(t, 0, handlers.ModeSelfHosted)
+	a := s.register("solo@test.local")
+	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, a.userID); err != nil {
+		t.Fatal(err)
+	}
+	b := s.register("two@test.local")
+	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, b.userID); err == nil {
+		t.Error("duplicate label accepted")
+	}
+	if _, err := s.db.Exec(`UPDATE user_sessions SET device_secret_hash = 'h' WHERE user_id = $1`, a.userID); err != nil {
+		t.Fatal(err)
+	}
+
+	insert := `INSERT INTO pair_codes (user_id, label, lookup, proof_key, expires_at) VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes')`
+	if _, err := s.db.Exec(insert, a.userID, "user0", "L1", []byte("k")); err != nil {
+		t.Fatalf("code for existing account: %v", err)
+	}
+	if _, err := s.db.Exec(insert, nil, "user1", "L2", []byte("k")); err != nil {
+		t.Fatalf("code for pending account: %v", err)
+	}
+	if _, err := s.db.Exec(insert, nil, "user2", "L1", []byte("k")); err == nil {
+		t.Error("duplicate lookup accepted")
+	}
+	if _, err := s.db.Exec(`DELETE FROM users WHERE user_id = $1`, a.userID); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	s.db.QueryRow(`SELECT COUNT(*) FROM pair_codes`).Scan(&left)
+	if left != 1 {
+		t.Errorf("pair_codes after account delete = %d, want 1", left)
+	}
 }

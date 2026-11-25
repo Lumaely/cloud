@@ -23,12 +23,13 @@ func NewRouter(h *handlers.Handler, db *sql.DB, auth *services.AuthService, trus
 	r.POST("/feedback", feedbackLimit, h.SendFeedback)
 
 	users := r.Group("/users")
-	users.POST("/register", authLimit, h.RegisterUser)
 	users.POST("/login/params", authLimit, h.LoginParams)
 	users.POST("/login", authLimit, h.Login)
 	users.POST("/recover/start", authLimit, h.RecoverStart)
 	users.POST("/recover/finish", authLimit, h.RecoverFinish)
+	// Self-hosted accounts come only from pairing.
 	if h.Settings.Mode == handlers.ModeCloud {
+		users.POST("/register", authLimit, h.RegisterUser)
 		users.POST("/register/start", authLimit, h.RegisterStart)
 		users.POST("/erase/request", authLimit, h.EraseRequest)
 		users.POST("/erase/confirm", authLimit, h.EraseConfirm)

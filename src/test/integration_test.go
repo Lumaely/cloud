@@ -220,12 +220,28 @@ func (s *stack) signupFields(a *account) map[string]any {
 func (s *stack) register(email string) *account {
 	s.t.Helper()
 	a := &account{email: email, authKey: randomBytes(s.t, 32), recoveryKey: randomBytes(s.t, 32)}
-	w := s.do(http.MethodPost, "/users/register", "", s.signupFields(a))
+	w := s.postRegister(s.signupFields(a))
 	expect(s.t, w, http.StatusCreated)
 	s.mailer.reset()
 	resp := decode[models.AuthResponse](s.t, w)
 	a.token, a.userID = resp.Token, resp.User.UserID
 	return a
+}
+
+// postRegister calls the handler directly in self-hosted mode, which does not route it.
+func (s *stack) postRegister(body any) *httptest.ResponseRecorder {
+	if s.h.Settings.Mode == handlers.ModeCloud {
+		return s.do(http.MethodPost, "/users/register", "", body)
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	r := gin.New()
+	r.POST("/users/register", s.h.RegisterUser)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/users/register", bytes.NewReader(b)))
+	return w
 }
 
 func (s *stack) login(email string, authKey []byte) *httptest.ResponseRecorder {
@@ -742,7 +758,8 @@ func TestIntegrationRegisterCodeBurnsAfterFiveFailures(t *testing.T) {
 
 func TestIntegrationSelfHostedRegisterNeedsNoCode(t *testing.T) {
 	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	s.register("solo@test.local")
+	a := s.register("solo@test.local")
+	expect(t, s.do(http.MethodPost, "/users/register", "", s.keyFields(a)), http.StatusNotFound)
 	expect(t, s.do(http.MethodPost, "/users/register/start", "", map[string]string{"email": "solo@test.local"}), http.StatusNotFound)
 	if s.mailer.count() != 0 {
 		t.Error("self-hosted register sent an email")
