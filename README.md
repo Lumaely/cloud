@@ -201,7 +201,15 @@ Every email's sender (`from`), subject and body live in `src/services/emails.yam
 
 ## Server commands
 
-The binary takes one command: `serve` (default), `migrate [up | up-to TARGET | status]`, `version`. `pair` is reserved for self-hosted pairing and not available yet.
+The binary takes one command:
+
+| Command | Does |
+|---|---|
+| `serve` (default) | Runs the API. |
+| `migrate [up \| up-to TARGET \| status]` | Applies or lists migrations. |
+| `pair [--user userN \| --new-user] [--plain]` | Self-hosted only. Shows a QR code and a one-time code (10 minutes) that link a device. No flag: `user0`. `--user userN`: another device of that account. `--new-user`: the next account. Keys: `q` quit (code invalidated), `r` new code. `--plain`, or no terminal, prints once and waits. `pair --help` has examples. |
+| `devices [--user userN] [--revoke ID]` | Self-hosted only. Lists paired devices (label, device, platform, paired, last seen) or revokes one: its session and device secret are deleted. |
+| `version` | Prints the version. |
 
 ## Tests
 

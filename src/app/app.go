@@ -8,8 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"database/sql"
-	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -21,8 +21,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// Run dispatches subcommands; "serve" is the default. "pair" is reserved for self-hosted pairing.
+// Run dispatches subcommands; "serve" is the default.
 func Run(args []string, version string) error {
+	return run(args, version, os.Stdout)
+}
+
+func run(args []string, version string, out io.Writer) error {
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -33,14 +37,16 @@ func Run(args []string, version string) error {
 		return serve(version)
 	case "migrate":
 		_ = godotenv.Load()
-		return migrateCommand(context.Background(), args[1:], os.Stdout)
+		return migrateCommand(context.Background(), args[1:], out)
 	case "pair":
-		return errors.New("pairing is not available yet")
+		return pairCommand(args[1:], version, out)
+	case "devices":
+		return devicesCommand(args[1:], out)
 	case "version":
-		fmt.Println(version)
+		fmt.Fprintln(out, version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (use serve, migrate, pair or version)", cmd)
+		return fmt.Errorf("unknown command %q (use serve, migrate, pair, devices or version)", cmd)
 	}
 }
 
