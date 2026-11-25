@@ -73,7 +73,7 @@ paths:
   /users/register:
     post:
       operationId: register
-      description: Cloud mode requires the emailed sign-up code (401 when missing, wrong or expired; 5 wrong codes burn it). Self-hosted mode takes no code.
+      description: Cloud mode only. Requires the emailed sign-up code (401 when missing, wrong or expired; 5 wrong codes burn it).
       security: []
       requestBody:
         required: true
