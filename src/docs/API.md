@@ -90,9 +90,9 @@ Register, login, recovery finish and erase confirm each open one session. `devic
 
 `last_seen_at` is refreshed by any authenticated request, at most once every 5 minutes per session.
 
-An account keeps at most 50 live sessions. Each new session deletes expired ones and signs out the least recently seen beyond 50.
+A cloud account keeps at most 50 live sessions. Each new session deletes expired ones and signs out the least recently seen beyond 50.
 
-Rate limits (per route and client IP, see `TRUSTED_PROXIES`): register start, register, login, login params, recovery and erase routes allow 10 requests per minute, then 429.
+Rate limits (per route and client IP, see `TRUSTED_PROXIES`): register start, register, login, login params, recovery, erase and pairing routes allow 10 requests per minute, then 429.
 
 The server applies pending database migrations at startup; see README.md.
 
@@ -223,6 +223,54 @@ On a 409 the app merges the two copies field by field, using the `updated_at` in
 | `GET /health` | | `{status, version, mode}`; `mode` is `cloud` or `self-hosted` |
 | `POST /feedback` | `{message, contact_email?, app_version?, platform?}` | 201. Optional auth links the user. 10 per minute per IP. |
 
-## Self-hosted (prepared, not implemented)
+## Self-hosted
 
-`SERVER_MODE=self-hosted` turns off email routes and the quota. Accounts can exist without an email (`users.email` nullable) for the coming `lumaely pair` command and `POST /pair`.
+`SERVER_MODE=self-hosted` turns off email routes and the quota. Accounts have a `label` (`user0`, `user1`, … in creation order) and no email; `user.label` appears in responses only there. Pairing is the only way to create an account or add a device. Sessions never expire and are never capped: a device leaves only when revoked.
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /pair/hello` | `{lookup, app_nonce}` | 200 `{server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?}`. 401 unknown, expired or burnt code. |
+| `POST /pair/finish` | `{lookup, app_nonce, server_nonce, client_proof, device?}` + account fields below | 200 `{token, device_secret, user, keys}`. 401 `Invalid or expired code` (wrong proof counts one attempt), 401 `Invalid password or recovery key` (counts one attempt), 400 missing fields (counts none). |
+| `POST /users/login/params` | `{label}` | `{kdf_salt, kdf_params}`. Unknown labels get a stable fake salt. |
+| `POST /users/login` | `{label, device_secret, auth_key, device?}` | 200 `{token, user, keys}`: a new token on that device's session, the old one stops working. 401 for an unknown label, a revoked device or a wrong key. 10 per minute per label, on top of the per-IP limit. |
+
+`/users/register`, `/users/recover/*` and `/users/erase/*` are not served. The CLI `lumaely pair` issues the code; the app gets it from the QR link or typed.
+
+### Pairing code
+
+12 Crockford base32 characters shown `XXXX-XXXX-XXXX` (alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ`), single use, valid 10 minutes, burnt after 5 failed attempts. A new code for the same label replaces the old one. The server stores only `lookup` and `proof_key`.
+
+```mermaid
+sequenceDiagram
+  participant A as App
+  participant S as Server
+  Note over A: norm = uppercase(code) without "-"<br/>lookup = hex(HKDF(norm, "lumaely-pair-lookup"))<br/>proof_key = HKDF(norm, "lumaely-pair-proof")
+  A->>S: POST /pair/hello {lookup, app_nonce}
+  S-->>A: {server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?}
+  Note over A: check server_proof, constant time; stop on mismatch
+  A->>S: POST /pair/finish {lookup, app_nonce, server_nonce, client_proof, device, account fields}
+  S-->>A: {token, device_secret, user, keys}
+```
+
+| Value | Construction |
+|---|---|
+| `norm` | the code's ASCII bytes, uppercased, `-` removed |
+| HKDF | HKDF-SHA256, IKM `norm`, empty salt, info as named, 32 bytes output |
+| `lookup` | lowercase hex of HKDF info `lumaely-pair-lookup` (64 characters) |
+| `proof_key` | HKDF info `lumaely-pair-proof` (32 bytes, never sent) |
+| `app_nonce`, `server_nonce` | 32 random bytes each, base64 in JSON |
+| `fp` | local mode (no `PUBLIC_URL`): lowercase hex SHA-256 of the server's leaf certificate DER, as pinned by the app; domain mode: empty |
+| `server_proof` | HMAC-SHA256(`proof_key`, `"lumaely-pair-server"` ‖ 0x00 ‖ `fp` ‖ 0x00 ‖ `app_nonce` ‖ `server_nonce`), base64 |
+| `client_proof` | same with `"lumaely-pair-client"`, base64 |
+
+Local mode: the app pins the fingerprint of the certificate it sees on the TLS connection and uses it as `fp`. A relaying attacker presents another certificate, so the server proof fails on the app and the client proof fails on the server. Domain mode relies on the public certificate chain.
+
+Account fields at `/pair/finish`:
+
+| `has_keys` | Send | Effect |
+|---|---|---|
+| false (first device) | `auth_key, recovery_auth_key, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery` | creates the account under `label` |
+| true | `auth_key` of the diary password | checked like login |
+| true, password forgotten | `recovery_auth_key`, then the new `auth_key, kdf_salt, kdf_params, wrapped_key_password` | replaces the password keys; other devices keep their sessions but need the new password to log in again |
+
+No session or secret is issued before the proof and, for an account with keys, the key check pass. `device_secret` is 32 random bytes returned once; the server keeps only its SHA-256. The app stores it with `label` for `/users/login`.

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"cloud/src/handlers"
 	"cloud/src/models"
 )
 
@@ -139,8 +138,8 @@ func TestIntegrationNoticesFailSoftAndSelfHosted(t *testing.T) {
 	expect(t, s.do(http.MethodDelete, "/users/me/sessions", a.token, nil), http.StatusNoContent)
 	s.h.WaitNotices()
 
-	h := newStackMode(t, 0, handlers.ModeSelfHosted)
-	b := h.register("alice@test.local")
-	expect(t, h.login(b.email, b.authKey), http.StatusOK)
+	h := newSelfHosted(t, "")
+	b, first := h.pairFirst()
+	expect(t, h.relogin("user0", first.DeviceSecret, b.authKey), http.StatusOK)
 	h.noNotice()
 }

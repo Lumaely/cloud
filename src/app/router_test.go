@@ -76,7 +76,7 @@ func TestRouterSelfHostedRoutes(t *testing.T) {
 	want := append([]string{
 		"GET /health", "POST /feedback",
 		"POST /users/login/params", "POST /users/login",
-		"POST /users/recover/start", "POST /users/recover/finish",
+		"POST /pair/hello", "POST /pair/finish",
 	}, protectedRoutes...)
 	for _, col := range collectionPaths {
 		want = append(want, "PUT /"+col+"/:id", "DELETE /"+col+"/:id")
@@ -147,8 +147,10 @@ func TestOpenAPIMatchesRouter(t *testing.T) {
 
 	param := regexp.MustCompile(`:(\w+)`)
 	var served []string
-	for _, route := range routes(newTestRouter(t, handlers.ModeCloud)) {
-		served = append(served, param.ReplaceAllString(route, "{$1}"))
+	for _, route := range append(routes(newTestRouter(t, handlers.ModeCloud)), routes(newTestRouter(t, handlers.ModeSelfHosted))...) {
+		if p := param.ReplaceAllString(route, "{$1}"); !slices.Contains(served, p) {
+			served = append(served, p)
+		}
 	}
 	slices.Sort(documented)
 	slices.Sort(served)
