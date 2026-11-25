@@ -263,6 +263,37 @@ func TestIntegrationPairWithRecoveryKey(t *testing.T) {
 	expect(t, s.relogin("user0", resp.DeviceSecret, newKey), http.StatusOK)
 }
 
+func TestIntegrationPairRecoverySignsOutOtherDevices(t *testing.T) {
+	s := newSelfHosted(t, "")
+	a, first := s.pairFirst()
+	code, _ := s.issue("user0", false)
+	d := s.device(code, "")
+	expect(t, d.sayHello(), http.StatusOK)
+	w := d.finish(map[string]any{"auth_key": a.authKey})
+	expect(t, w, http.StatusOK)
+	second := decode[models.PairFinishResponse](t, w)
+
+	code, _ = s.issue("user0", false)
+	d = s.device(code, "")
+	expect(t, d.sayHello(), http.StatusOK)
+	newKey := randomBytes(t, 32)
+	w = d.finish(map[string]any{
+		"recovery_auth_key": a.recoveryKey, "auth_key": newKey, "kdf_salt": randomBytes(t, 16),
+		"kdf_params": map[string]any{"alg": "argon2id"}, "wrapped_key_password": []byte("new-wrap"),
+	})
+	expect(t, w, http.StatusOK)
+	third := decode[models.PairFinishResponse](t, w)
+
+	for _, old := range []models.PairFinishResponse{first.PairFinishResponse, second} {
+		expect(t, s.do(http.MethodGet, "/users/me", old.Token, nil), http.StatusUnauthorized)
+		expect(t, s.relogin("user0", old.DeviceSecret, newKey), http.StatusUnauthorized)
+	}
+	expect(t, s.do(http.MethodGet, "/users/me", third.Token, nil), http.StatusOK)
+	if n := len(s.sessions(third.Token)); n != 1 {
+		t.Errorf("sessions = %d, want 1", n)
+	}
+}
+
 func TestIntegrationPairWrongProofBurnsCode(t *testing.T) {
 	s := newSelfHosted(t, "")
 	code, _ := s.issue("", false)

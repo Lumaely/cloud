@@ -346,7 +346,7 @@ func (h *Handler) createPairedAccount(c *gin.Context, tx *sql.Tx, label string, 
 	return userID, nil
 }
 
-// provePairedAccount checks the diary password's auth_key, or the recovery key plus a new password bundle.
+// provePairedAccount checks the diary password's auth_key, or the recovery key plus a new password bundle (signs out every device).
 // A wrong key counts as a failed attempt on the code.
 func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID, authHash, recoveryHash string, req models.PairFinishRequest) bool {
 	if req.RecoveryAuthKey == nil {
@@ -373,6 +373,10 @@ func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID,
 	newHash, err := h.hashKey(req.AuthKey)
 	if err == nil {
 		err = setPasswordKeys(c.Request.Context(), tx, userID, newHash, keys)
+	}
+	// A lost device must not outlive a recovery reset.
+	if err == nil {
+		_, err = tx.ExecContext(c.Request.Context(), `DELETE FROM user_sessions WHERE user_id = $1`, userID)
 	}
 	if err != nil {
 		serverError(c, "Database error")

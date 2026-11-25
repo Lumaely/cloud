@@ -271,6 +271,6 @@ Account fields at `/pair/finish`:
 |---|---|---|
 | false (first device) | `auth_key, recovery_auth_key, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery` | creates the account under `label` |
 | true | `auth_key` of the diary password | checked like login |
-| true, password forgotten | `recovery_auth_key`, then the new `auth_key, kdf_salt, kdf_params, wrapped_key_password` | replaces the password keys; other devices keep their sessions but need the new password to log in again |
+| true, password forgotten | `recovery_auth_key`, then the new `auth_key, kdf_salt, kdf_params, wrapped_key_password` | replaces the password keys and signs out every other device (sessions and device secrets) |
 
 No session or secret is issued before the proof and, for an account with keys, the key check pass. `device_secret` is 32 random bytes returned once; the server keeps only its SHA-256. The app stores it with `label` for `/users/login`.
