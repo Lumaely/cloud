@@ -482,3 +482,33 @@ func (h *Handler) labelLogin(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, models.AuthResponse{Token: rawToken, User: user, Keys: keys})
 }
+
+// PairStatus is what became of a label's latest code, as the pairing screen sees it.
+type PairStatus int
+
+const (
+	PairPending  PairStatus = iota
+	PairConsumed            // row gone: /pair/finish deleted it
+	PairDead                // expired or burnt
+)
+
+func (h *Handler) PairCodeStatus(ctx context.Context, label string) (PairStatus, error) {
+	var live bool
+	err := h.DB.QueryRowContext(ctx, fmt.Sprintf(
+		`SELECT expires_at > NOW() AND failed_attempts < %d FROM pair_codes WHERE label = $1`, maxPairAttempts,
+	), label).Scan(&live)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return PairConsumed, nil
+	case err != nil:
+		return PairPending, err
+	case live:
+		return PairPending, nil
+	}
+	return PairDead, nil
+}
+
+func (h *Handler) CancelPairCode(ctx context.Context, label string) error {
+	_, err := h.DB.ExecContext(ctx, `DELETE FROM pair_codes WHERE label = $1`, label)
+	return err
+}
