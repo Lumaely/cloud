@@ -59,11 +59,11 @@ func (h *Handler) hashKey(key []byte) (string, error) {
 }
 
 func (h *Handler) createSession(ctx context.Context, q queryer, userID string, device *models.Device) (string, error) {
-	return h.createDeviceSession(ctx, q, userID, device, "")
+	return h.createDeviceSession(ctx, q, userID, device, "", "")
 }
 
-// createDeviceSession stores secretHash (empty for none) with the session; self-hosted sessions skip the per-user cap.
-func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID string, device *models.Device, secretHash string) (string, error) {
+// createDeviceSession stores secretHash and pairLookup (empty for none) with the session; self-hosted sessions skip the per-user cap.
+func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID string, device *models.Device, secretHash, pairLookup string) (string, error) {
 	rawToken, tokenHash, err := h.Auth.GenerateSessionToken()
 	if err != nil {
 		return "", err
@@ -73,10 +73,10 @@ func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID str
 	}
 	var sessionID string
 	err = q.QueryRowContext(ctx, `
-		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform, device_secret_hash)
-		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''))
+		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform, device_secret_hash, pair_lookup)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''))
 		RETURNING session_id
-	`, userID, tokenHash, h.sessionExpiry(), device.Name, device.Platform, secretHash).Scan(&sessionID)
+	`, userID, tokenHash, h.sessionExpiry(), device.Name, device.Platform, secretHash, pairLookup).Scan(&sessionID)
 	if err != nil {
 		return "", err
 	}

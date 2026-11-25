@@ -21,6 +21,7 @@ type pairScreen struct {
 	Code        string
 	Remaining   time.Duration
 	Paired      *pairedDevice
+	Replaced    bool // another lumaely pair reissued or cancelled this code
 	Width       int
 	Live        bool // keys active; plain mode otherwise
 }
@@ -120,6 +121,12 @@ func check(ok bool) string {
 }
 
 func codeLine(s pairScreen) string {
+	if s.Replaced {
+		if s.Live {
+			return "Code " + s.Code + " · replaced by another lumaely pair, press r for a new code"
+		}
+		return "Code " + s.Code + " · replaced by another lumaely pair"
+	}
 	if s.Remaining <= 0 {
 		if s.Live {
 			return "Code " + s.Code + " · expired, press r for a new code"

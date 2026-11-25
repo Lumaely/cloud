@@ -280,7 +280,7 @@ func (h *Handler) PairFinish(c *gin.Context) {
 		serverError(c, "Failed to create device secret")
 		return
 	}
-	token, err := h.createDeviceSession(ctx, tx, userID, req.Device, hashDeviceSecret(secret))
+	token, err := h.createDeviceSession(ctx, tx, userID, req.Device, hashDeviceSecret(secret), req.Lookup)
 	if err != nil {
 		serverError(c, "Failed to create session")
 		return
@@ -483,32 +483,51 @@ func (h *Handler) labelLogin(c *gin.Context) {
 	c.JSON(http.StatusOK, models.AuthResponse{Token: rawToken, User: user, Keys: keys})
 }
 
-// PairStatus is what became of a label's latest code, as the pairing screen sees it.
+// PairStatus is what became of one issued code, as the pairing screen sees it.
 type PairStatus int
 
 const (
 	PairPending  PairStatus = iota
-	PairConsumed            // row gone: /pair/finish deleted it
+	PairConsumed            // a session carries this code's lookup
+	PairReplaced            // row gone without such a session: reissued or cancelled elsewhere
 	PairDead                // expired or burnt
 )
 
-func (h *Handler) PairCodeStatus(ctx context.Context, label string) (PairStatus, error) {
+// PairCodeStatus tracks code itself, so another code for the same label never reads as ours.
+// /pair/finish deletes the row and creates the session in one tx, so both are seen together.
+// A session may be revoked before the poll; that code then reads as replaced.
+func (h *Handler) PairCodeStatus(ctx context.Context, code string) (st PairStatus, device string, err error) {
+	lookup, _ := DerivePairKeys(code)
 	var live bool
-	err := h.DB.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT expires_at > NOW() AND failed_attempts < %d FROM pair_codes WHERE label = $1`, maxPairAttempts,
-	), label).Scan(&live)
+	err = h.DB.QueryRowContext(ctx, fmt.Sprintf(
+		`SELECT expires_at > NOW() AND failed_attempts < %d FROM pair_codes WHERE lookup = $1`, maxPairAttempts,
+	), lookup).Scan(&live)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return PairConsumed, nil
-	case err != nil:
-		return PairPending, err
-	case live:
-		return PairPending, nil
+	case err == nil && live:
+		return PairPending, "", nil
+	case err == nil:
+		return PairDead, "", nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return PairPending, "", err
 	}
-	return PairDead, nil
+	var name sql.NullString
+	err = h.DB.QueryRowContext(ctx, `
+		SELECT device_name FROM user_sessions WHERE pair_lookup = $1
+	`, lookup).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PairReplaced, "", nil
+	}
+	if err != nil {
+		return PairPending, "", err
+	}
+	if name.String == "" {
+		name.String = "a device"
+	}
+	return PairConsumed, name.String, nil
 }
 
-func (h *Handler) CancelPairCode(ctx context.Context, label string) error {
-	_, err := h.DB.ExecContext(ctx, `DELETE FROM pair_codes WHERE label = $1`, label)
+func (h *Handler) CancelPairCode(ctx context.Context, code string) error {
+	lookup, _ := DerivePairKeys(code)
+	_, err := h.DB.ExecContext(ctx, `DELETE FROM pair_codes WHERE lookup = $1`, lookup)
 	return err
 }

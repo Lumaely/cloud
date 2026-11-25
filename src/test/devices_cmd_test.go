@@ -75,21 +75,53 @@ func TestIntegrationDevicesListAndRevoke(t *testing.T) {
 func TestIntegrationPairCodeStatus(t *testing.T) {
 	s := newSelfHosted(t, "")
 	ctx := context.Background()
-	_, label := s.issue("", false)
-	if st, err := s.h.PairCodeStatus(ctx, label); err != nil || st != handlers.PairPending {
+	code, _ := s.issue("", false)
+	if st, _, err := s.h.PairCodeStatus(ctx, code); err != nil || st != handlers.PairPending {
 		t.Fatalf("fresh code: %v %v", st, err)
 	}
 	if _, err := s.db.Exec(`UPDATE pair_codes SET expires_at = NOW() - INTERVAL '1 second'`); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := s.h.PairCodeStatus(ctx, label); st != handlers.PairDead {
+	if st, _, _ := s.h.PairCodeStatus(ctx, code); st != handlers.PairDead {
 		t.Errorf("expired code: %v", st)
 	}
-	if err := s.h.CancelPairCode(ctx, label); err != nil || s.pairCount() != 0 {
+	if err := s.h.CancelPairCode(ctx, code); err != nil || s.pairCount() != 0 {
 		t.Fatalf("cancel: %v, %d left", err, s.pairCount())
 	}
-	s.pairFirst()
-	if st, _ := s.h.PairCodeStatus(ctx, label); st != handlers.PairConsumed {
-		t.Errorf("used code: %v", st)
+	if st, _, _ := s.h.PairCodeStatus(ctx, code); st != handlers.PairReplaced {
+		t.Errorf("cancelled code: %v", st)
+	}
+}
+
+func TestIntegrationPairCodeStatusTwoIssues(t *testing.T) {
+	s := newSelfHosted(t, "")
+	ctx := context.Background()
+	codeA, label := s.issue("", false)
+	codeB, _ := s.issue("", false)
+
+	if st, _, _ := s.h.PairCodeStatus(ctx, codeA); st != handlers.PairReplaced {
+		t.Errorf("A after B issued: %v", st)
+	}
+	if err := s.h.CancelPairCode(ctx, codeA); err != nil || s.pairCount() != 1 {
+		t.Fatalf("A's cancel touched B: %v, %d left", err, s.pairCount())
+	}
+
+	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
+	d := s.device(codeB, "")
+	expect(t, d.sayHello(), http.StatusOK)
+	expect(t, d.finish(bundle(a)), http.StatusOK)
+
+	if st, name, _ := s.h.PairCodeStatus(ctx, codeB); st != handlers.PairConsumed || name != "Pixel" {
+		t.Errorf("B after pairing: %v %q", st, name)
+	}
+	if st, _, _ := s.h.PairCodeStatus(ctx, codeA); st == handlers.PairConsumed {
+		t.Error("A reports B's pairing as its own")
+	}
+	codeC, _ := s.issue(label, false)
+	if err := s.h.CancelPairCode(ctx, codeC); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, _ := s.h.PairCodeStatus(ctx, codeC); st != handlers.PairReplaced {
+		t.Errorf("C cancelled: %v", st)
 	}
 }

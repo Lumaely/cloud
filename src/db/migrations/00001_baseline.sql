@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     platform TEXT NULL,
     -- Self-hosted only: hash of the secret returned once at pairing; re-login needs it.
     device_secret_hash VARCHAR(64) NULL,
+    -- Self-hosted only: lookup of the pairing code that created it; tells the pairing screen its own code was used.
+    pair_lookup TEXT NULL,
     -- NULL never expires (self-hosted).
     expires_at TIMESTAMPTZ NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
