@@ -219,15 +219,16 @@ func lanIP() string {
 }
 
 type pairing struct {
-	h       *handlers.Handler
-	db      *sql.DB
-	opts    pairOptions
-	base    pairScreen
-	code    string
-	label   string
-	expires time.Time
-	dead    bool
-	paired  *pairedDevice
+	h        *handlers.Handler
+	db       *sql.DB
+	opts     pairOptions
+	base     pairScreen
+	code     string
+	label    string
+	expires  time.Time
+	dead     bool
+	replaced bool
+	paired   *pairedDevice
 }
 
 func (p *pairing) issue(ctx context.Context) error {
@@ -235,7 +236,7 @@ func (p *pairing) issue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p.code, p.label, p.expires, p.dead = code, label, expires, false
+	p.code, p.label, p.expires, p.dead, p.replaced = code, label, expires, false, false
 	return nil
 }
 
@@ -245,46 +246,33 @@ func (p *pairing) cancel() {
 	}
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	_ = p.h.CancelPairCode(ctx, p.label)
+	_ = p.h.CancelPairCode(ctx, p.code)
 }
 
 func (p *pairing) poll(ctx context.Context) error {
-	st, err := p.h.PairCodeStatus(ctx, p.label)
+	st, name, err := p.h.PairCodeStatus(ctx, p.code)
 	if err != nil {
 		return err
 	}
 	switch st {
 	case handlers.PairDead:
 		p.dead = true
+	case handlers.PairReplaced:
+		p.replaced = true
 	case handlers.PairConsumed:
-		name, err := latestDeviceName(ctx, p.db, p.label)
-		if err != nil {
-			return err
-		}
 		p.paired = &pairedDevice{Name: name, Label: p.label}
 	}
 	return nil
 }
 
-func latestDeviceName(ctx context.Context, db *sql.DB, label string) (string, error) {
-	var name sql.NullString
-	err := db.QueryRowContext(ctx, `
-		SELECT s.device_name FROM user_sessions s JOIN users u USING (user_id)
-		WHERE u.label = $1 ORDER BY s.created_at DESC LIMIT 1
-	`, label).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	if !name.Valid || name.String == "" {
-		return "a device", nil
-	}
-	return name.String, nil
+func (p *pairing) waiting() bool {
+	return !p.dead && !p.replaced && time.Now().Before(p.expires)
 }
 
 func (p *pairing) screen(width int, live bool) pairScreen {
 	s := p.base
-	s.Code, s.Paired, s.Width, s.Live = p.code, p.paired, width, live
-	if !p.dead {
+	s.Code, s.Paired, s.Replaced, s.Width, s.Live = p.code, p.paired, p.replaced, width, live
+	if !p.dead && !p.replaced {
 		s.Remaining = max(time.Until(p.expires), 0)
 	}
 	return s
@@ -309,7 +297,10 @@ func (p *pairing) plain(ctx context.Context, out io.Writer) error {
 			_, err := fmt.Fprintf(out, "[✓] Paired: %s as %s\n", p.paired.Name, p.paired.Label)
 			return err
 		}
-		if p.dead || time.Now().After(p.expires) {
+		if p.replaced {
+			return errors.New("another lumaely pair replaced this code; this one no longer works")
+		}
+		if !p.waiting() {
 			return errors.New("the code expired; run lumaely pair again")
 		}
 	}
@@ -360,7 +351,7 @@ func (p *pairing) live(ctx context.Context, in, out *os.File) error {
 				}
 			}
 		case <-tick.C:
-			if !p.dead && time.Now().Before(p.expires) {
+			if p.waiting() {
 				if err := p.poll(ctx); err != nil {
 					return err
 				}

@@ -44,6 +44,8 @@ func TestRenderPairScreenGolden(t *testing.T) {
 	certUnknown.CertUntil = time.Time{}
 	expired := localScreen(70)
 	expired.Remaining = 0
+	replaced := localScreen(70)
+	replaced.Replaced = true
 	plain := localScreen(70)
 	plain.Live = false
 
@@ -56,6 +58,7 @@ func TestRenderPairScreenGolden(t *testing.T) {
 		"domain_cert_unknown": certUnknown,
 		"expired":             expired,
 		"plain":               plain,
+		"replaced":            replaced,
 	}
 	for name, s := range cases {
 		t.Run(name, func(t *testing.T) {
