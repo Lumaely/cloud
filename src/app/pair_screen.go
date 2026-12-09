@@ -70,6 +70,7 @@ func renderPairScreen(s pairScreen) string {
 	if s.Paired == nil {
 		b.WriteString("\n" + codeLine(s) + "\n")
 		b.WriteString("Can't scan? Type the code in the app.\n")
+		b.WriteString("Dashes and capitals don't matter.\n")
 	}
 	switch {
 	case s.Paired != nil:
