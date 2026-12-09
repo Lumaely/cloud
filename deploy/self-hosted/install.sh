@@ -54,7 +54,8 @@ main() {
 	fetch lumaely "$bin/lumaely"
 	chmod 755 "$bin/lumaely"
 
-	LUMAELY_HOME="$LUMAELY_HOME" "$bin/lumaely" start
+	# update pulls the current image; start alone would reuse a stale local one.
+	LUMAELY_HOME="$LUMAELY_HOME" "$bin/lumaely" update || LUMAELY_HOME="$LUMAELY_HOME" "$bin/lumaely" start
 
 	lan=$(sed -n 's/^LAN_ADDRESS=//p' "$LUMAELY_HOME/.env")
 	[ -n "$lan" ] || echo "Could not find this computer's network address. Add it to LAN_ADDRESS in $LUMAELY_HOME/.env, then run: lumaely start"

@@ -129,6 +129,9 @@ func pairCommand(args []string, version string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := p.issue(ctx); err != nil {
+		if errors.Is(err, handlers.ErrUnknownLabel) {
+			return fmt.Errorf("no account %s; `lumaely devices` lists accounts, `lumaely pair --new-user` adds one", opts.User)
+		}
 		return err
 	}
 	defer p.cancel()
@@ -294,7 +297,7 @@ func (p *pairing) waiting() bool {
 
 func (p *pairing) screen(width int, live bool) pairScreen {
 	s := p.base
-	s.Code, s.Paired, s.Replaced, s.Width, s.Live = p.code, p.paired, p.replaced, width, live
+	s.Code, s.Label, s.Paired, s.Replaced, s.Width, s.Live = p.code, p.label, p.paired, p.replaced, width, live
 	if !p.dead && !p.replaced {
 		s.Remaining = max(time.Until(p.expires), 0)
 	}
