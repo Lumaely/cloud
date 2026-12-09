@@ -29,7 +29,7 @@ lan_address() {
 # Body in a function: a cut-off `curl | sh` download runs nothing.
 main() {
 	command -v docker >/dev/null 2>&1 || die "Docker is not installed. Get it at https://docs.docker.com/get-docker/ and run this again."
-	docker info >/dev/null 2>&1 || die "Docker is installed but not running, or this user cannot use it. Start Docker, or add this user to the docker group (on Linux: sudo usermod -aG docker \"$USER\", then log in again), and run this again."
+	docker info >/dev/null 2>&1 || die "Docker is installed but not running, or this user cannot use it. Start Docker, or add this user to the docker group (on Linux: sudo usermod -aG docker \"$(id -un)\", then log in again), and run this again."
 
 	mkdir -p "$LUMAELY_HOME"
 	fetch compose.yml "$LUMAELY_HOME/compose.yml"
