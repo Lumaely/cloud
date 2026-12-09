@@ -57,7 +57,7 @@ jobs:
           exit 1
 
       - name: Lint scripts
-        run: shellcheck src/scripts/*
+        run: shellcheck src/scripts/* deploy/self-hosted/install.sh deploy/self-hosted/lumaely
 
       - name: Vet
         run: go vet ./...

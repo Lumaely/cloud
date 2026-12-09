@@ -1,0 +1,87 @@
+#!/bin/sh
+# Lumaely self-hosted control command: wraps Docker Compose so users never type docker.
+set -eu
+
+LUMAELY_HOME="${LUMAELY_HOME:-$HOME/lumaely}"
+
+die() { printf 'lumaely: %s\n' "$1" >&2; exit 1; }
+
+usage() {
+	cat <<'EOF'
+Usage: lumaely <command>
+
+  start                  Start the server (runs in the background, restarts after reboot).
+  stop                   Stop the server. Your data stays.
+  status                 Show whether the server is running.
+  pair [options]         Link a device. `lumaely pair --help` lists every case.
+  devices [options]      List paired devices, or `--revoke ID` to sign one out.
+  domain URL | --off     Use your domain (domain mode), or go back to home-network only.
+  update                 Download the latest server and restart.
+  logs                   Follow the server's log (Ctrl+C to leave).
+  version                Print the server version.
+
+Files live in ~/lumaely (set LUMAELY_HOME to change).
+EOF
+}
+
+[ -f "$LUMAELY_HOME/compose.yml" ] || die "no server in $LUMAELY_HOME. Run the installer first."
+cd "$LUMAELY_HOME"
+
+if docker compose version >/dev/null 2>&1; then
+	compose() { docker compose "$@"; }
+elif command -v docker-compose >/dev/null 2>&1; then
+	compose() { docker-compose "$@"; }
+else
+	die "Docker Compose not found. Install Docker first: https://docs.docker.com/get-docker/"
+fi
+
+running() { [ -n "$(compose ps -q --status running lumaely 2>/dev/null)" ]; }
+need_running() { running || die "the server is not running. Run: lumaely start"; }
+
+set_env() {
+	grep -v "^$1=" .env >.env.tmp || true
+	printf '%s=%s\n' "$1" "$2" >>.env.tmp
+	mv .env.tmp .env
+	chmod 600 .env
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+start)
+	compose up -d
+	echo "Lumaely is running. Next: lumaely pair"
+	;;
+stop) compose stop ;;
+status)
+	if running; then echo "Running."; else echo "Stopped. Run: lumaely start"; fi
+	;;
+pair | devices)
+	need_running
+	compose exec lumaely lumaely "$cmd" "$@"
+	;;
+version)
+	need_running
+	compose exec lumaely lumaely version
+	;;
+domain)
+	case "${1:-}" in
+	"") die "give your address, e.g. lumaely domain https://diary.example.org, or --off" ;;
+	--off) set_env PUBLIC_URL "" ;;
+	https://*) set_env PUBLIC_URL "$1" ;;
+	*) die "the address must start with https://" ;;
+	esac
+	compose up -d
+	echo "Done. Pair your devices again: their saved address changed."
+	;;
+update)
+	compose pull
+	compose up -d
+	;;
+logs) compose logs -f lumaely ;;
+help | -h | --help) usage ;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac

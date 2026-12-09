@@ -4,9 +4,6 @@ name: lumaely-self-hosted
 services:
   lumaely:
     image: ghcr.io/lumaely/cloud:latest
-    # Built from this checkout with `up --build` until the image is published.
-    build:
-      context: ../..
     restart: unless-stopped
     ports:
       - "8443:8443" # local mode (PUBLIC_URL empty): HTTPS with the server's own certificate
