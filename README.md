@@ -235,14 +235,14 @@ Needs Docker. One command sets up `~/lumaely` (compose file, `.env` with generat
 curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/install.sh | sh
 ```
 
-To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates the files and keeps `.env`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
+To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates `compose.yml` and the command, and keeps `.env`. Under `sudo`, files go to root's home: set `LUMAELY_HOME`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
 
 `.env` holds:
 
 | Variable | Value |
 |---|---|
 | `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | generated; the server refuses to start while one is empty or contains `change-me` |
-| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, change it in `compose.yml`. Set it with `lumaely domain`. |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, publish `8080:8080` in a `compose.override.yml` next to `compose.yml` (the installer rewrites `compose.yml`). Set it with `lumaely domain`. |
 | `LAN_ADDRESS` | local mode: this computer's address on your home network, put in the QR code. The container cannot see it. |
 | `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
 
@@ -264,7 +264,7 @@ Scan the QR code from the app (Lumaely → My own server), or type the code. The
 
 ### Image
 
-`.github/workflows/publish.yaml` pushes `ghcr.io/lumaely/cloud` for `linux/amd64` and `linux/arm64`: `edge` and `sha-…` from `main`, `X.Y.Z`, `X.Y` and `latest` from `vX.Y.Z` tags. The GHCR package must be public for installs without a login.
+`.github/workflows/publish.yaml` pushes `ghcr.io/lumaely/cloud` for `linux/amd64` and `linux/arm64`: `latest` and `sha-…` from `main`, `X.Y.Z` and `X.Y` from `vX.Y.Z` tags. The GHCR package must be public for installs without a login.
 
 ### Back up
 

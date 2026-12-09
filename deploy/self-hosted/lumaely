@@ -35,10 +35,11 @@ else
 	die "Docker Compose not found. Install Docker first: https://docs.docker.com/get-docker/"
 fi
 
-running() { [ -n "$(compose ps -q --status running lumaely 2>/dev/null)" ]; }
+running() { [ -n "$(compose ps -q --filter status=running lumaely 2>/dev/null)" ]; }
 need_running() { running || die "the server is not running. Run: lumaely start"; }
 
 set_env() {
+	umask 077
 	grep -v "^$1=" .env >.env.tmp || true
 	printf '%s=%s\n' "$1" "$2" >>.env.tmp
 	mv .env.tmp .env
