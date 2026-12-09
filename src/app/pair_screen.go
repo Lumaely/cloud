@@ -20,6 +20,7 @@ type pairScreen struct {
 	Fingerprint   string    // local mode, hex
 	UnreachableIP string    // local mode: auto-detected container address
 	Code          string
+	Label         string // account the code pairs into
 	Remaining     time.Duration
 	Paired        *pairedDevice
 	Replaced      bool // another lumaely pair reissued or cancelled this code
@@ -113,7 +114,7 @@ func pairChecklist(s pairScreen) []string {
 	if done {
 		lines = append(lines, "[✓] Paired: "+s.Paired.Name+" as "+s.Paired.Label)
 	} else {
-		lines = append(lines, "[ ] Waiting for your device…")
+		lines = append(lines, "[ ] Waiting for your device to join "+s.Label+"…")
 	}
 	return lines
 }

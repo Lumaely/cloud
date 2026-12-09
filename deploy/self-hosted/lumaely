@@ -78,6 +78,7 @@ domain)
 update)
 	compose pull
 	compose up -d
+	echo "Lumaely is up to date and running."
 	;;
 logs) compose logs -f lumaely ;;
 help | -h | --help) usage ;;
