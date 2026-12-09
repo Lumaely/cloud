@@ -11,9 +11,10 @@ die() { printf 'Install failed: %s\n' "$1" >&2; exit 1; }
 
 fetch() {
 	case "$LUMAELY_SOURCE" in
-	http*) curl -fsSL "$LUMAELY_SOURCE/$1" -o "$2" ;;
-	*) cp "$LUMAELY_SOURCE/$1" "$2" ;;
+	http*) curl -fsSL "$LUMAELY_SOURCE/$1" -o "$2.tmp" ;;
+	*) cp "$LUMAELY_SOURCE/$1" "$2.tmp" ;;
 	esac
+	mv "$2.tmp" "$2"
 }
 
 secret() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -25,39 +26,43 @@ lan_address() {
 	esac
 }
 
-command -v docker >/dev/null 2>&1 || die "Docker is not installed. Get it at https://docs.docker.com/get-docker/ and run this again."
-docker info >/dev/null 2>&1 || die "Docker is installed but not running, or this user cannot use it. Start Docker and run this again."
+# Body in a function: a cut-off `curl | sh` download runs nothing.
+main() {
+	command -v docker >/dev/null 2>&1 || die "Docker is not installed. Get it at https://docs.docker.com/get-docker/ and run this again."
+	docker info >/dev/null 2>&1 || die "Docker is installed but not running, or this user cannot use it. Start Docker, or add this user to the docker group (on Linux: sudo usermod -aG docker \"$USER\", then log in again), and run this again."
 
-mkdir -p "$LUMAELY_HOME"
-fetch compose.yml "$LUMAELY_HOME/compose.yml"
+	mkdir -p "$LUMAELY_HOME"
+	fetch compose.yml "$LUMAELY_HOME/compose.yml"
 
-if [ ! -f "$LUMAELY_HOME/.env" ]; then
-	(
-		umask 077
-		cat >"$LUMAELY_HOME/.env" <<EOF
-SERVER_SECRET=$(secret)
-DB_PASSWORD=$(secret)
-MINIO_ROOT_USER=$(secret)
-MINIO_ROOT_PASSWORD=$(secret)
-PUBLIC_URL=
-LAN_ADDRESS=$(lan_address)
-EOF
-	)
-fi
+	if [ ! -f "$LUMAELY_HOME/.env" ]; then
+		(
+			umask 077
+			printf '%s\n' \
+				"SERVER_SECRET=$(secret)" \
+				"DB_PASSWORD=$(secret)" \
+				"MINIO_ROOT_USER=$(secret)" \
+				"MINIO_ROOT_PASSWORD=$(secret)" \
+				"PUBLIC_URL=" \
+				"LAN_ADDRESS=$(lan_address)" >"$LUMAELY_HOME/.env"
+		)
+	fi
 
-# /usr/local/bin when writable, else ~/.local/bin: no sudo prompt.
-bin="${LUMAELY_BIN:-/usr/local/bin}"
-[ -w "$bin" ] || bin="$HOME/.local/bin"
-mkdir -p "$bin"
-fetch lumaely "$bin/lumaely"
-chmod 755 "$bin/lumaely"
+	# /usr/local/bin when writable, else ~/.local/bin: no sudo prompt.
+	bin="${LUMAELY_BIN:-/usr/local/bin}"
+	[ -w "$bin" ] || bin="$HOME/.local/bin"
+	mkdir -p "$bin"
+	fetch lumaely "$bin/lumaely"
+	chmod 755 "$bin/lumaely"
 
-LUMAELY_HOME="$LUMAELY_HOME" "$bin/lumaely" start
+	LUMAELY_HOME="$LUMAELY_HOME" "$bin/lumaely" start
 
-lan=$(sed -n 's/^LAN_ADDRESS=//p' "$LUMAELY_HOME/.env")
-[ -n "$lan" ] || echo "Could not find this computer's network address. Add it to LAN_ADDRESS in $LUMAELY_HOME/.env, then run: lumaely start"
-case ":$PATH:" in
-*":$bin:"*) ;;
-*) echo "Add $bin to your PATH to type lumaely directly, e.g.: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.profile" ;;
-esac
-echo "Keep $LUMAELY_HOME/.env safe: your data needs these passwords."
+	lan=$(sed -n 's/^LAN_ADDRESS=//p' "$LUMAELY_HOME/.env")
+	[ -n "$lan" ] || echo "Could not find this computer's network address. Add it to LAN_ADDRESS in $LUMAELY_HOME/.env, then run: lumaely start"
+	case ":$PATH:" in
+	*":$bin:"*) ;;
+	*) echo "Add $bin to your PATH to type lumaely directly, e.g.: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.profile" ;;
+	esac
+	echo "Keep $LUMAELY_HOME/.env safe: your data needs these passwords."
+}
+
+main "$@" </dev/null
