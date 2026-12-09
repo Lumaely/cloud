@@ -229,55 +229,42 @@ flowchart LR
 
 ### Install
 
+Needs Docker. One command sets up `~/lumaely` (compose file, `.env` with generated secrets, detected `LAN_ADDRESS`), installs the `lumaely` command and starts the server:
+
 ```bash
-git clone https://github.com/Lumaely/cloud.git lumaely && cd lumaely/deploy/self-hosted
-cp .env.example .env
-# fill .env (table below)
-docker compose up -d --build
+curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/install.sh | sh
 ```
 
-A two-command `curl` install, with no checkout, becomes available once the `ghcr.io/lumaely/cloud` image is published.
+To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates the files and keeps `.env`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
 
-Fill `.env` before `up`; the server refuses to start while a secret contains `change-me`:
+`.env` holds:
 
 | Variable | Value |
 |---|---|
-| `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | each from `openssl rand -hex 32` |
-| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain (`https://diary.example.org`): domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, change it in `compose.yml`. |
-| `LAN_ADDRESS` | local mode: this computer's IP or hostname on your home network (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux). The container cannot see it; empty means auto-detect, which gives the container's address under Docker. |
+| `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | generated; the server refuses to start while one is empty or contains `change-me` |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, change it in `compose.yml`. Set it with `lumaely domain`. |
+| `LAN_ADDRESS` | local mode: this computer's address on your home network, put in the QR code. The container cannot see it. |
 | `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
 
-### Pair a device
+### The `lumaely` command
 
-```bash
-docker compose exec lumaely lumaely pair
-```
-
-Scan the QR code from the app (Lumaely → My own server), or type the code. The first device creates `user0` and its diary password.
-
-| Command | Pairs |
+| Command | Does |
 |---|---|
-| `lumaely pair` | a device of `user0` |
+| `lumaely start` / `stop` / `status` | runs, stops or checks the server; data stays |
+| `lumaely pair` | links a device of `user0` (the first one creates it) |
 | `lumaely pair --user user1` | another device of `user1`; the app asks for that diary's password |
 | `lumaely pair --new-user` | a device for a new account (`user1`, `user2`, …) |
-| `lumaely pair --help` | every case with examples |
+| `lumaely pair --help` | every case with examples; add `--plain` when the terminal cannot show the live screen |
+| `lumaely devices [--revoke ID]` | lists paired devices, or signs one out for good |
+| `lumaely domain URL \| --off` | switches to domain mode or back to local mode; devices pair again |
+| `lumaely update` | pulls the latest image and restarts; migrations run at start |
+| `lumaely logs` / `version` | follows the log / prints the version |
 
-Add `--plain` when the terminal cannot show the live screen.
+Scan the QR code from the app (Lumaely → My own server), or type the code. The certificate stays in `lumaely_data`, so paired devices keep trusting the server across restarts and updates.
 
-### Devices
+### Image
 
-```bash
-docker compose exec lumaely lumaely devices              # every paired device
-docker compose exec lumaely lumaely devices --revoke ID  # signs that device out for good
-```
-
-### Update
-
-```bash
-git pull && docker compose up -d --build
-```
-
-Migrations run at start. The certificate stays in `lumaely_data`, so paired devices keep trusting the server.
+`.github/workflows/publish.yaml` pushes `ghcr.io/lumaely/cloud` for `linux/amd64` and `linux/arm64`: `edge` and `sha-…` from `main`, `X.Y.Z`, `X.Y` and `latest` from `vX.Y.Z` tags. The GHCR package must be public for installs without a login.
 
 ### Back up
 
@@ -291,7 +278,7 @@ Keep `.env` too: the database and storage need the same passwords.
 
 ### Test client
 
-`src/cmd/pairclient` plays the app for testing (not in the image): `go run ./src/cmd/pairclient --help`. It pairs from a `lumaely://pair` link, checks the server proof, pins the certificate, then `whoami`, `relogin` and `push-sample`. To try the stack from a checkout: `docker compose -f deploy/self-hosted/compose.yml --env-file <env> up -d --build`.
+`src/cmd/pairclient` plays the app for testing (not in the image): `go run ./src/cmd/pairclient --help`. It pairs from a `lumaely://pair` link, checks the server proof, pins the certificate, then `whoami`, `relogin` and `push-sample`. To run the stack from a checkout: `docker compose -f compose.yml -f compose.build.yml up -d --build` in `deploy/self-hosted`, with a filled `.env` (from `.env.example`).
 
 ## Tests
 
@@ -307,4 +294,4 @@ MINIO_TEST_ENDPOINT=localhost:9000 MINIO_TEST_ACCESS_KEY=minioadmin MINIO_TEST_S
 go test ./...
 ```
 
-CI (`.github/workflows/tests.yaml`) runs shellcheck on the scripts, vet, and every test with Postgres and MinIO containers on each push. A new push to a branch cancels its running workflow.
+CI (`.github/workflows/tests.yaml`) runs shellcheck on the scripts and the self-hosted installer, vet, and every test with Postgres and MinIO containers on each push. A new push to a branch cancels its running workflow.
