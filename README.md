@@ -242,9 +242,18 @@ To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `
 | Variable | Value |
 |---|---|
 | `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | generated; the server refuses to start while one is empty or contains `change-me` |
-| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, publish `8080:8080` in a `compose.override.yml` next to `compose.yml` (the installer rewrites `compose.yml`). Set it with `lumaely domain`. |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, replace the ports in a `compose.override.yml` next to `compose.yml` (the installer rewrites `compose.yml`), see below. Set it with `lumaely domain`. |
 | `LAN_ADDRESS` | local mode: this computer's address on your home network, put in the QR code. The container cannot see it. |
 | `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
+
+Proxy on another host, `~/lumaely/compose.override.yml` (firewall 8080 to the proxy):
+
+```yaml
+services:
+  lumaely:
+    ports: !override
+      - "8080:8080"
+```
 
 ### The `lumaely` command
 
