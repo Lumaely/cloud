@@ -24,6 +24,8 @@ src/
 Dockerfile          production image
 Dockerfile.dev      dev image with live reload
 docker-compose.yml  production stack
+deploy/self-hosted/ self-hosting compose.yml and .env.example
+src/cmd/pairclient/ test client playing the app for pairing (not shipped)
 docker-compose-dev.yml
 go.mod  go.sum  README.md  .env.sample
 ```
@@ -184,8 +186,12 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `DATABASE_URL` | empty | Full Postgres URL; replaces the `DB_*` values. Host only: Compose blanks it in containers. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `localhost`, `5432`, `Admin`, dev password, `Lumaely-db` | Postgres connection. |
 | `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_BUCKET`, `MINIO_REGION`, `MINIO_USE_SSL` | `localhost:9000`, `minioadmin`, `minioadmin`, `journal-attachments`, `us-east-1`, `false` | S3 storage. |
-| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (no email routes, no quota). |
+| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (no email routes, no `POST /users/register`, no quota, sessions never expire). Self-hosted refuses to start when `SERVER_SECRET`, the database password or `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` is empty, a default or contains `change-me`. |
 | `SERVER_SECRET` | random per start | Keeps fake login salts stable and keys emailed-code hashes; required in production. |
+| `PUBLIC_URL` | empty | Self-hosted only. Empty: local mode, HTTPS on `HTTPS_PORT` with a self-signed certificate. Set: domain mode, plain HTTP on 8080 behind your reverse proxy. |
+| `HTTPS_PORT` | `8443` | Local-mode HTTPS port. |
+| `LAN_ADDRESS` | empty (auto-detect) | Local mode: host IP or hostname on the home network, used in the `pair` QR code. Needed under Docker. |
+| `DATA_DIR` | `/data` | Local-mode certificate folder (`tls/cert.pem`, `tls/key.pem`), created on first start and reused; keep it in a volume. |
 | `STORAGE_QUOTA_BYTES` | 5 GiB in cloud mode, 0 (unlimited) in self-hosted | Per-account file quota. Previews are not counted; each is at most 256 KiB and, when the quota is not 0, at most the size of its file. |
 | `MAIL_DRIVER` | `log` | Email sending; `log` writes emails to the server log, `scaleway` sends through Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION` | empty, empty, `fr-par` | Scaleway credentials; required when `MAIL_DRIVER=scaleway`. |
@@ -198,7 +204,90 @@ Every email's sender (`from`), subject and body live in `src/services/emails.yam
 
 ## Server commands
 
-The binary takes one command: `serve` (default), `migrate [up | up-to TARGET | status]`, `version`. `pair` is reserved for self-hosted pairing and not available yet.
+The binary takes one command:
+
+| Command | Does |
+|---|---|
+| `serve` (default) | Runs the API. |
+| `migrate [up \| up-to TARGET \| status]` | Applies or lists migrations. |
+| `pair [--user userN \| --new-user] [--plain]` | Self-hosted only. Shows a QR code and a one-time code (10 minutes) that link a device. No flag: `user0`. `--user userN`: another device of that account. `--new-user`: the next account. Keys: `q` quit (code invalidated), `r` new code. `--plain`, or no terminal, prints once and waits. `pair --help` has examples. |
+| `devices [--user userN] [--revoke ID]` | Self-hosted only. Lists paired devices (label, device, platform, paired, last seen) or revokes one: its session and device secret are deleted. |
+| `version` | Prints the version. |
+
+## Self-hosting
+
+Runs your own Lumaely server with Docker Compose: the API, Postgres and MinIO. Files are in [deploy/self-hosted](deploy/self-hosted).
+
+```mermaid
+flowchart LR
+  Phone[Lumaely app] -->|local mode: https://LAN_ADDRESS:8443, pinned certificate| API[lumaely]
+  Phone -->|domain mode: https://PUBLIC_URL| Proxy[your reverse proxy] -->|http :8080| API
+  API --> DB[(postgres_data)]
+  API --> S3[(minio_data)]
+  API --- Data[(lumaely_data: certificate)]
+```
+
+### Install
+
+Needs Docker. One command sets up `~/lumaely` (compose file, `.env` with generated secrets, detected `LAN_ADDRESS`), installs the `lumaely` command and starts the server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/install.sh | sh
+```
+
+To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates `compose.yml` and the command, and keeps `.env`. Under `sudo`, files go to root's home: set `LUMAELY_HOME`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
+
+`.env` holds:
+
+| Variable | Value |
+|---|---|
+| `SERVER_SECRET`, `DB_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | generated; the server refuses to start while one is empty or contains `change-me` |
+| `PUBLIC_URL` | empty: local mode, HTTPS on port 8443 with a certificate the server makes itself. Your domain: domain mode, your reverse proxy terminates TLS and forwards to port 8080, published on `127.0.0.1` only; for a proxy on another host, replace the ports in a `compose.override.yml` next to `compose.yml` (the installer rewrites `compose.yml`), see below. Set it with `lumaely domain`. |
+| `LAN_ADDRESS` | local mode: this computer's address on your home network, put in the QR code. The container cannot see it. |
+| `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
+
+Proxy on another host, `~/lumaely/compose.override.yml` (firewall 8080 to the proxy):
+
+```yaml
+services:
+  lumaely:
+    ports: !override
+      - "8080:8080"
+```
+
+### The `lumaely` command
+
+| Command | Does |
+|---|---|
+| `lumaely start` / `stop` / `status` | runs, stops or checks the server; data stays |
+| `lumaely pair` | links a device of `user0` (the first one creates it) |
+| `lumaely pair --user user1` | another device of `user1`; the app asks for that diary's password |
+| `lumaely pair --new-user` | a device for a new account (`user1`, `user2`, …) |
+| `lumaely pair --help` | every case with examples; add `--plain` when the terminal cannot show the live screen |
+| `lumaely devices [--revoke ID]` | lists paired devices, or signs one out for good |
+| `lumaely domain URL \| --off` | switches to domain mode or back to local mode; devices pair again |
+| `lumaely update` | pulls the latest image and restarts; migrations run at start |
+| `lumaely logs` / `version` | follows the log / prints the version |
+
+Scan the QR code from the app (Lumaely → My own server), or type the code. The certificate stays in `lumaely_data`, so paired devices keep trusting the server across restarts and updates.
+
+### Image
+
+`.github/workflows/publish.yaml` pushes `ghcr.io/lumaely/cloud` for `linux/amd64` and `linux/arm64`: `latest` and `sha-…` from `main`, `X.Y.Z` and `X.Y` from `vX.Y.Z` tags. The GHCR package must be public for installs without a login.
+
+### Back up
+
+| Volume | Holds |
+|---|---|
+| `postgres_data` | accounts, records (encrypted) |
+| `minio_data` | files (encrypted) |
+| `lumaely_data` | local-mode certificate; losing it means pairing every device again |
+
+Keep `.env` too: the database and storage need the same passwords.
+
+### Test client
+
+`src/cmd/pairclient` plays the app for testing (not in the image): `go run ./src/cmd/pairclient --help`. It pairs from a `lumaely://pair` link, checks the server proof, pins the certificate, then `whoami`, `relogin` and `push-sample`. To run the stack from a checkout: `docker compose -f compose.yml -f compose.build.yml up -d --build` in `deploy/self-hosted`, with a filled `.env` (from `.env.example`).
 
 ## Tests
 
@@ -214,4 +303,4 @@ MINIO_TEST_ENDPOINT=localhost:9000 MINIO_TEST_ACCESS_KEY=minioadmin MINIO_TEST_S
 go test ./...
 ```
 
-CI (`.github/workflows/tests.yaml`) runs shellcheck on the scripts, vet, and every test with Postgres and MinIO containers on each push. A new push to a branch cancels its running workflow.
+CI (`.github/workflows/tests.yaml`) runs shellcheck on the scripts and the self-hosted installer, vet, and every test with Postgres and MinIO containers on each push. A new push to a branch cancels its running workflow.

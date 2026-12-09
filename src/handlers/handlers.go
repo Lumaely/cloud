@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"cloud/src/middleware"
 	"cloud/src/services"
 	"database/sql"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -20,6 +22,8 @@ type Settings struct {
 	Mode         string
 	StorageQuota int64 // bytes; 0 = unlimited
 	ServerSecret []byte
+	// CertFingerprint is the served certificate's hex SHA-256, "" in domain mode; nil means "".
+	CertFingerprint func() string
 }
 
 type Handler struct {
@@ -30,16 +34,19 @@ type Handler struct {
 	Emails   *services.EmailCatalog
 	Settings Settings
 	notices  sync.WaitGroup
+	// labelLimit caps self-hosted logins per label, on top of the per-IP limit.
+	labelLimit *middleware.RateLimiter
 }
 
 func NewHandler(db *sql.DB, auth *services.AuthService, storage services.BlobStorage, mailer services.Mailer, emails *services.EmailCatalog, settings Settings) *Handler {
 	return &Handler{
-		DB:       db,
-		Auth:     auth,
-		Storage:  storage,
-		Mailer:   mailer,
-		Emails:   emails,
-		Settings: settings,
+		DB:         db,
+		Auth:       auth,
+		Storage:    storage,
+		Mailer:     mailer,
+		Emails:     emails,
+		Settings:   settings,
+		labelLimit: middleware.NewRateLimiter(10, time.Minute),
 	}
 }
 

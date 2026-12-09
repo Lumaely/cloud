@@ -6,9 +6,10 @@ import (
 	"cloud/src/services"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
-	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -20,8 +21,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// Run dispatches subcommands; "serve" is the default. "pair" is reserved for self-hosted pairing.
+// Run dispatches subcommands; "serve" is the default.
 func Run(args []string, version string) error {
+	return run(args, version, os.Stdout)
+}
+
+func run(args []string, version string, out io.Writer) error {
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -32,14 +37,16 @@ func Run(args []string, version string) error {
 		return serve(version)
 	case "migrate":
 		_ = godotenv.Load()
-		return migrateCommand(context.Background(), args[1:], os.Stdout)
+		return migrateCommand(context.Background(), args[1:], out)
 	case "pair":
-		return errors.New("pairing is not available yet")
+		return pairCommand(args[1:], version, out)
+	case "devices":
+		return devicesCommand(args[1:], out)
 	case "version":
-		fmt.Println(version)
+		fmt.Fprintln(out, version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (use serve, migrate, pair or version)", cmd)
+		return fmt.Errorf("unknown command %q (use serve, migrate, pair, devices or version)", cmd)
 	}
 }
 
@@ -78,17 +85,28 @@ func serve(version string) error {
 
 	authService := services.NewAuthService()
 	h := handlers.NewHandler(db, authService, storage, mailer, emails, handlers.Settings{
-		Version:      version,
-		Mode:         cfg.Mode,
-		StorageQuota: cfg.StorageQuota,
-		ServerSecret: serverSecret(cfg.ServerSecret),
+		Version:         version,
+		Mode:            cfg.Mode,
+		StorageQuota:    cfg.StorageQuota,
+		ServerSecret:    serverSecret(cfg.ServerSecret),
+		CertFingerprint: certFingerprint,
 	})
 
 	router, err := NewRouter(h, db, authService, cfg.TrustedProxies)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: ":8080", Handler: router}
+	addr, useTLS := cfg.listenAddr()
+	srv := &http.Server{Addr: addr, Handler: router}
+	if useTLS {
+		cert, err := loadOrCreateCert(cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("local TLS certificate: %w", err)
+		}
+		setServedCert(&cert)
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, certFingerprint())
+	}
 	pruneCtx, stopPrune := context.WithCancel(context.Background())
 	pruned := make(chan struct{})
 	go func() {
@@ -99,7 +117,13 @@ func serve(version string) error {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	served := make(chan error, 1)
-	go func() { served <- srv.ListenAndServe() }()
+	go func() {
+		if useTLS {
+			served <- srv.ListenAndServeTLS("", "")
+		} else {
+			served <- srv.ListenAndServe()
+		}
+	}()
 
 	select {
 	case err := <-served:

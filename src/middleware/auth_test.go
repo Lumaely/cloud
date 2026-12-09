@@ -81,7 +81,7 @@ func TestAuthRequiredDatabaseError(t *testing.T) {
 	}
 }
 
-const lookupAndTouch = `(?s)WITH s AS \(SELECT user_id, session_id, last_seen_at FROM user_sessions WHERE token_hash = \$1 AND expires_at > NOW\(\)\).*` +
+const lookupAndTouch = `(?s)WITH s AS \(SELECT user_id, session_id, last_seen_at FROM user_sessions WHERE token_hash = \$1 AND \(expires_at IS NULL OR expires_at > NOW\(\)\)\).*` +
 	`UPDATE user_sessions u SET last_seen_at = NOW\(\) FROM s WHERE u.session_id = s.session_id AND s.last_seen_at < NOW\(\) - INTERVAL '5 minutes'.*` +
 	`SELECT user_id, session_id FROM s`
 

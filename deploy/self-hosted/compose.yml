@@ -1,0 +1,72 @@
+# Lumaely self-hosted server. See README "Self-hosting".
+name: lumaely-self-hosted
+
+services:
+  lumaely:
+    image: ghcr.io/lumaely/cloud:latest
+    restart: unless-stopped
+    ports:
+      - "8443:8443" # local mode (PUBLIC_URL empty): HTTPS with the server's own certificate
+      # Domain mode (PUBLIC_URL set): plain HTTP for a reverse proxy on this host.
+      # Proxy on another host: set `ports: !override` with "8080:8080" in compose.override.yml (the installer rewrites this file) and firewall it.
+      - "127.0.0.1:8080:8080"
+    environment:
+      SERVER_MODE: self-hosted
+      SERVER_SECRET: ${SERVER_SECRET:?set SERVER_SECRET in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      LAN_ADDRESS: ${LAN_ADDRESS:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      HTTPS_PORT: "8443"
+      DATA_DIR: /data
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: lumaely
+      DB_NAME: lumaely
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MINIO_ENDPOINT: s3:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      # Holds the local-mode certificate; paired devices trust it, so it must survive restarts.
+      - lumaely_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lumaely
+      POSTGRES_DB: lumaely
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lumaely -d lumaely"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  s3:
+    # Upstream minio/minio is archived; pgsty/minio is its maintained fork.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    restart: unless-stopped
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  lumaely_data:
+  postgres_data:
+  minio_data:
