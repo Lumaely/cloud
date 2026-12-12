@@ -257,7 +257,13 @@ type pairing struct {
 	paired   *pairedDevice
 }
 
+// issue cancels the screen's previous code first, so `r` with --new-user reuses its label.
 func (p *pairing) issue(ctx context.Context) error {
+	if p.code != "" && p.paired == nil {
+		if err := p.h.CancelPairCode(ctx, p.code); err != nil {
+			return err
+		}
+	}
 	code, label, expires, err := p.h.IssuePairCode(ctx, p.opts.User, p.opts.NewUser)
 	if err != nil {
 		return err

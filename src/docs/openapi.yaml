@@ -293,6 +293,7 @@ paths:
                   has_keys: { type: boolean }
                   kdf_salt: { type: string, format: byte }
                   kdf_params: { $ref: "#/components/schemas/KDFParams" }
+                  wrapped_key_recovery: { type: string, format: byte, description: "Account with keys: the diary key sealed by the recovery key, for recovery pairing." }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/TooManyRequests" }

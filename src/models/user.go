@@ -149,6 +149,8 @@ type PairHelloResponse struct {
 	HasKeys     bool            `json:"has_keys"`
 	KDFSalt     []byte          `json:"kdf_salt,omitempty"`
 	KDFParams   json.RawMessage `json:"kdf_params,omitempty"`
+	// Lets recovery re-wrap the same diary key under the new password; sealed by the recovery key.
+	WrappedKeyRecovery []byte `json:"wrapped_key_recovery,omitempty"`
 }
 
 // PairFinishRequest carries the key bundle for a first device, or a proof of the password (or recovery key) otherwise.

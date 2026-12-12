@@ -34,7 +34,7 @@ type Handler struct {
 	Emails   *services.EmailCatalog
 	Settings Settings
 	notices  sync.WaitGroup
-	// labelLimit caps self-hosted logins per label, on top of the per-IP limit.
+	// labelLimit caps self-hosted logins per label and device, on top of the per-IP limit.
 	labelLimit *middleware.RateLimiter
 }
 

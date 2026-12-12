@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"cloud/src/handlers"
 	"cloud/src/pairclient"
 	"context"
@@ -55,6 +56,9 @@ func TestIntegrationPairClientAgainstServer(t *testing.T) {
 	if second.State.UserID != first.State.UserID || second.NewRecoveryWords != "" {
 		t.Fatalf("second device joined another account: %+v", second.State)
 	}
+	if !bytes.Equal(second.DiaryKey, first.DiaryKey) {
+		t.Fatal("second device got another diary key")
+	}
 
 	if _, err := clientPair(s, srv.URL, "user0", "wrong", ""); err == nil || !strings.Contains(err.Error(), "Invalid password") {
 		t.Fatalf("wrong password err = %v", err)
@@ -72,7 +76,21 @@ func TestIntegrationPairClientAgainstServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other := st
+	recovered, err := clientPair(s, srv.URL, "user0", "new-pw", first.NewRecoveryWords)
+	if err != nil || !recovered.Recovered {
+		t.Fatalf("recovery pair = %+v, %v", recovered, err)
+	}
+	if !bytes.Equal(recovered.DiaryKey, first.DiaryKey) {
+		t.Fatal("recovery changed the diary key")
+	}
+	if _, err := clientPair(s, srv.URL, "user0", "x", "0000 "+first.NewRecoveryWords[5:]); err == nil {
+		t.Fatal("wrong recovery words paired")
+	}
+	if err := pairclient.Relogin(ctx, &st, "pw"); err == nil {
+		t.Fatal("a device survived the recovery reset")
+	}
+
+	other := recovered.State
 	other.Fingerprint = strings.Repeat("0", 64)
 	if _, err := pairclient.WhoAmI(ctx, &other); err == nil {
 		t.Fatal("a pinned state accepted another certificate")

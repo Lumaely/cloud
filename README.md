@@ -47,7 +47,7 @@ Upgrading a checkout that still runs the `cloud` Compose project (containers and
 1. Stop its containers: `docker compose -f docker-compose-dev.yml -p cloud down`.
 2. To keep that data, copy the `cloud_postgres_data` and `cloud_minio_data` volumes into `lumaely_postgres_data` and `lumaely_minio_data` before the first `start_prod`.
 3. Recreate a dev database whose schema came from `db/init/01_schema.sql`: `docker compose -f docker-compose-dev.yml down -v`. goose would otherwise mark it as migration 1 whatever its tables are.
-4. Recreate the same way a dev database migrated before the current `00001_baseline.sql` (it lacks the `records` and `attachments` tables). goose sees migration 1 as applied and prints `no migration to apply`; sign-in, sync and file routes then return 500.
+4. Recreate the same way a dev database migrated before the current `00001_baseline.sql` (it lacks tables or columns such as `records`, `attachments`, `pair_codes` or `users.label`). goose sees migration 1 as applied and prints `no migration to apply`; sign-in, sync and file routes then return 500.
 
 ## Scripts
 
@@ -133,7 +133,7 @@ src/scripts/apply_migration --prod                # in the prod stack
 | `TARGET` | Applies every pending migration up to and including `TARGET`: a file name, a path (only its file name is used) or a version number. |
 | `--status` | Prints one line per migration, `Applied <date> <file>` or `Pending - <file>`. |
 | `--dev` (default) | Runs `go run ./src migrate` in a one-off `app` container of the dev stack; starts `db` and `s3` if needed. |
-| `--prod` | Runs `/main migrate` in a one-off container of the image `lumaely-cloud:$LUMAELY_VERSION` (default `latest`). Set `LUMAELY_VERSION` to the version you run, e.g. `LUMAELY_VERSION=1.2.0 src/scripts/apply_migration --prod --status`; `start_prod` already migrates, so this is mostly for `--status`. |
+| `--prod` | Runs `lumaely migrate` in a one-off container of the image `lumaely-cloud:$LUMAELY_VERSION` (default `latest`). Set `LUMAELY_VERSION` to the version you run, e.g. `LUMAELY_VERSION=1.2.0 src/scripts/apply_migration --prod --status`; `start_prod` already migrates, so this is mostly for `--status`. |
 | `--local` | Runs `go run ./src migrate` on this machine. `DATABASE_URL`, or the `DB_*` values, select the database; `MIGRATIONS_DIR` can replace the built-in migrations. Does not need `.env`. |
 
 Exit code 0 on success. Exit code 1 when:
@@ -265,7 +265,7 @@ services:
 | `lumaely pair --new-user` | a device for a new account (`user1`, `user2`, …) |
 | `lumaely pair --help` | every case with examples; add `--plain` when the terminal cannot show the live screen |
 | `lumaely devices [--revoke ID]` | lists paired devices, or signs one out for good |
-| `lumaely domain URL \| --off` | switches to domain mode or back to local mode; devices pair again |
+| `lumaely domain URL \| --off` | switches to domain mode (and trusts Docker's network as the proxy when `TRUSTED_PROXIES` is empty) or back to local mode; devices pair again |
 | `lumaely update` | pulls the latest image and restarts; migrations run at start |
 | `lumaely logs` / `version` | follows the log / prints the version |
 

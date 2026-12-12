@@ -69,6 +69,8 @@ type Paired struct {
 	// Set when this pairing created the account.
 	NewRecoveryWords string
 	Recovered        bool
+	// The account's diary key, unwrapped from the returned bundle with the password like the app does.
+	DiaryKey []byte
 }
 
 // ParseLink reads lumaely://pair?url=…&code=….
@@ -120,7 +122,8 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 			words = NewRecoveryWords()
 			res.NewRecoveryWords = words
 		}
-		keys, err := newPasswordKeys(o.Password, o.KDF)
+		diaryKey := random(32)
+		keys, err := newPasswordKeys(o.Password, o.KDF, diaryKey)
 		if err != nil {
 			return nil, err
 		}
@@ -128,9 +131,13 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 			body[k] = v
 		}
 		body["recovery_auth_key"] = recoveryAuthKey(words)
-		body["wrapped_key_recovery"] = seal(recoveryKEK(words), random(32))
+		body["wrapped_key_recovery"] = seal(recoveryKEK(words), diaryKey)
 	case o.RecoveryWords != "":
-		keys, err := newPasswordKeys(o.Password, o.KDF)
+		diaryKey, err := open(recoveryKEK(o.RecoveryWords), hello.WrappedKeyRecovery)
+		if err != nil {
+			return nil, errors.New("these recovery words don't open this account's diary")
+		}
+		keys, err := newPasswordKeys(o.Password, o.KDF, diaryKey)
 		if err != nil {
 			return nil, err
 		}
@@ -154,6 +161,11 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 	if fin.User.Label == nil {
 		return nil, errors.New("pair finish: no label in the response")
 	}
+	diaryKey, err := unwrapDiaryKey(o.Password, fin.Keys)
+	if err != nil {
+		return nil, fmt.Errorf("pair finish: %w", err)
+	}
+	res.DiaryKey = diaryKey
 	res.State = State{URL: c.base, Label: *fin.User.Label, UserID: fin.User.UserID, Token: fin.Token,
 		DeviceSecret: fin.DeviceSecret, Fingerprint: fp, RootCAs: o.RootCAs}
 	return res, nil
@@ -268,14 +280,30 @@ func authKeyFor(password string, salt []byte, raw json.RawMessage) ([]byte, erro
 	return authKey, err
 }
 
-// newPasswordKeys seals a fresh random diary key; this client never reads diary content.
-func newPasswordKeys(password string, p KDFParams) (map[string]any, error) {
+// newPasswordKeys seals the diary key under a key derived from the password.
+func newPasswordKeys(password string, p KDFParams, diaryKey []byte) (map[string]any, error) {
 	salt := random(16)
 	authKey, kek, err := passwordKeys(password, salt, p)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"auth_key": authKey, "kdf_salt": salt, "kdf_params": p, "wrapped_key_password": seal(kek, random(32))}, nil
+	return map[string]any{"auth_key": authKey, "kdf_salt": salt, "kdf_params": p, "wrapped_key_password": seal(kek, diaryKey)}, nil
+}
+
+func unwrapDiaryKey(password string, k models.KeyBundle) ([]byte, error) {
+	var p KDFParams
+	if err := json.Unmarshal(k.KDFParams, &p); err != nil {
+		return nil, fmt.Errorf("kdf_params: %w", err)
+	}
+	_, kek, err := passwordKeys(password, k.KDFSalt, p)
+	if err != nil {
+		return nil, err
+	}
+	key, err := open(kek, k.WrappedKeyPassword)
+	if err != nil {
+		return nil, errors.New("the password doesn't open the diary key")
+	}
+	return key, nil
 }
 
 func normWords(words string) []byte {
@@ -312,6 +340,17 @@ func seal(key, plain []byte) []byte {
 	}
 	nonce := random(aead.NonceSize())
 	return aead.Seal(nonce, nonce, plain, nil)
+}
+
+func open(key, sealed []byte) ([]byte, error) {
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < aead.NonceSize() {
+		return nil, errors.New("sealed value too short")
+	}
+	return aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
 }
 
 func random(n int) []byte {
