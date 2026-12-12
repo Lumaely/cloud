@@ -259,15 +259,19 @@ services:
 
 | Command | Does |
 |---|---|
-| `lumaely start` / `stop` / `status` | runs, stops or checks the server; data stays |
+| `lumaely start` / `stop` / `status` | runs, stops or checks the server; data stays. `start`, `update` and `domain` wait up to 30 s for the server and exit 1 when it does not come up |
 | `lumaely pair` | links a device of `user0` (the first one creates it) |
 | `lumaely pair --user user1` | another device of `user1`; the app asks for that diary's password |
 | `lumaely pair --new-user` | a device for a new account (`user1`, `user2`, …) |
 | `lumaely pair --help` | every case with examples; add `--plain` when the terminal cannot show the live screen |
 | `lumaely devices [--revoke ID]` | lists paired devices, or signs one out for good |
 | `lumaely domain URL \| --off` | switches to domain mode (and trusts Docker's network as the proxy when `TRUSTED_PROXIES` is empty) or back to local mode; devices pair again |
-| `lumaely update` | pulls the latest image and restarts; migrations run at start |
-| `lumaely logs` / `version` | follows the log / prints the version |
+| `lumaely update` | pulls the latest image and restarts; migrations run at start. A failed pull starts the local image and says `not updated` |
+| `lumaely backup [FILE]` / `restore FILE` | saves every volume to one private file (server stopped meanwhile), or replaces them from one after typing `yes`; volume names come from the Compose project |
+| `lumaely logs [--snapshot]` | prints the latest 200 log lines and exits; the first line says how to follow live |
+| `lumaely logs --real-time` | follows the log until Ctrl+C (`-f` works too) |
+| `lumaely ports [--fix]` | shows whether the server's ports are free; `--fix` writes a `compose.override.yml` with free ports (an existing one is saved as `compose.override.yml.bak-DATE-TIME`, never overwritten) and starts |
+| `lumaely version` | prints the version |
 
 Scan the QR code from the app (Lumaely → My own server), or type the code. The certificate stays in `lumaely_data`, so paired devices keep trusting the server across restarts and updates.
 
