@@ -1,0 +1,6 @@
+# Builds the server from this checkout instead of pulling it:
+# docker compose -f compose.yml -f compose.build.yml up -d --build
+services:
+  lumaely:
+    build:
+      context: ../..

@@ -36,3 +36,4 @@ tmp/
 
 # go build -o main ./src output
 /main
+pairclient.json

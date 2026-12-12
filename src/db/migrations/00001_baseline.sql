@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS users (
     user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     -- NULL for self-hosted accounts created by pairing.
     email TEXT UNIQUE NULL,
+    -- Self-hosted only: user0, user1, … in creation order.
+    label TEXT UNIQUE NULL,
     auth_hash VARCHAR(255) NOT NULL,
     recovery_auth_hash VARCHAR(255) NOT NULL,
     kdf_salt BYTEA NOT NULL,
@@ -23,7 +25,12 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     token_hash VARCHAR(64) UNIQUE NOT NULL,
     device_name TEXT NULL,
     platform TEXT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
+    -- Self-hosted only: hash of the secret returned once at pairing; re-login needs it.
+    device_secret_hash VARCHAR(64) NULL,
+    -- Self-hosted only: lookup of the pairing code that created it; tells the pairing screen its own code was used.
+    pair_lookup TEXT NULL,
+    -- NULL never expires (self-hosted).
+    expires_at TIMESTAMPTZ NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     -- Refreshed at most every 5 minutes by middleware.LookupSession.
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -55,6 +62,19 @@ CREATE TABLE IF NOT EXISTS email_codes (
     window_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     window_count INT NOT NULL DEFAULT 0,
     PRIMARY KEY (email, kind)
+);
+
+-- Self-hosted pairing codes; stores only keys derived from the code.
+CREATE TABLE IF NOT EXISTS pair_codes (
+    pair_code_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- NULL until the account exists; label then names the account to create.
+    user_id UUID NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    lookup TEXT UNIQUE NOT NULL,
+    proof_key BYTEA NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    failed_attempts INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Every synced collection. The app chooses ids and encrypts blobs; the server only orders and versions them.
@@ -98,4 +118,4 @@ CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id, last
 CREATE UNIQUE INDEX IF NOT EXISTS idx_records_seq ON records(user_id, seq);
 
 -- +goose Down
-DROP TABLE IF EXISTS feedback, attachments, records, email_codes, user_challenges, user_sessions, users;
+DROP TABLE IF EXISTS feedback, attachments, records, pair_codes, email_codes, user_challenges, user_sessions, users;

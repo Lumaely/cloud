@@ -73,13 +73,13 @@ jobs:
         run: go vet ./...
 
       - name: Shellcheck
-        run: shellcheck src/scripts/* .github/scripts/*
+        run: shellcheck src/scripts/* .github/scripts/* deploy/self-hosted/install.sh deploy/self-hosted/lumaely
 
       # Keep in sync with the integration steps of `tests`: a test outside every sector never runs.
       - name: Every integration test belongs to a sector
         run: |
           orphans=$(go test -list '.*' ./src/test | grep '^Test' \
-            | grep -vE '^Test(Integration(Account|Device|Notice|Record|Attachment|Platform)|ApplyMigrationScript)' || true)
+            | grep -vE '^Test(Integration(Account|Device|Pair|Notice|Record|Attachment|Platform)|ApplyMigrationScript)' || true)
           if [ -n "$orphans" ]; then
             echo "$orphans"
             echo "::error::Integration tests without a sector prefix."
@@ -160,6 +160,10 @@ jobs:
       - name: Integration · Devices
         if: ${{ !cancelled() }}
         run: $GO_TEST -run '^TestIntegrationDevice' -coverprofile=coverage/integration-devices.out ./src/test
+
+      - name: Integration · Pairing
+        if: ${{ !cancelled() }}
+        run: $GO_TEST -run '^TestIntegrationPair' -coverprofile=coverage/integration-pairing.out ./src/test
 
       - name: Integration · Notices
         if: ${{ !cancelled() }}

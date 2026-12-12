@@ -28,7 +28,7 @@ func LookupSession(ctx context.Context, db *sql.DB, auth *services.AuthService, 
 	}
 
 	// One round trip; the UPDATE writes only when last_seen_at is over 5 minutes old.
-	query := `WITH s AS (SELECT user_id, session_id, last_seen_at FROM user_sessions WHERE token_hash = $1 AND expires_at > NOW()),
+	query := `WITH s AS (SELECT user_id, session_id, last_seen_at FROM user_sessions WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > NOW())),
 		touched AS (UPDATE user_sessions u SET last_seen_at = NOW() FROM s WHERE u.session_id = s.session_id AND s.last_seen_at < NOW() - INTERVAL '5 minutes')
 		SELECT user_id, session_id FROM s`
 	err = db.QueryRowContext(ctx, query, auth.HashToken(parts[1])).Scan(&userID, &sessionID)

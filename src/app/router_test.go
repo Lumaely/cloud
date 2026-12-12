@@ -70,11 +70,21 @@ func TestRouterRegistersRoutes(t *testing.T) {
 	}
 }
 
-func TestRouterSelfHostedHasNoEmailRoutes(t *testing.T) {
-	for _, route := range routes(newTestRouter(t, handlers.ModeSelfHosted)) {
-		if strings.HasPrefix(route, "POST /users/erase/") || route == "POST /users/register/start" {
-			t.Errorf("%s registered in self-hosted mode", route)
-		}
+func TestRouterSelfHostedRoutes(t *testing.T) {
+	got := routes(newTestRouter(t, handlers.ModeSelfHosted))
+
+	want := append([]string{
+		"GET /health", "POST /feedback",
+		"POST /users/login/params", "POST /users/login",
+		"POST /pair/hello", "POST /pair/finish",
+	}, protectedRoutes...)
+	for _, col := range collectionPaths {
+		want = append(want, "PUT /"+col+"/:id", "DELETE /"+col+"/:id")
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("routes =\n%v\nwant\n%v", got, want)
 	}
 }
 
@@ -137,8 +147,10 @@ func TestOpenAPIMatchesRouter(t *testing.T) {
 
 	param := regexp.MustCompile(`:(\w+)`)
 	var served []string
-	for _, route := range routes(newTestRouter(t, handlers.ModeCloud)) {
-		served = append(served, param.ReplaceAllString(route, "{$1}"))
+	for _, route := range append(routes(newTestRouter(t, handlers.ModeCloud)), routes(newTestRouter(t, handlers.ModeSelfHosted))...) {
+		if p := param.ReplaceAllString(route, "{$1}"); !slices.Contains(served, p) {
+			served = append(served, p)
+		}
 	}
 	slices.Sort(documented)
 	slices.Sort(served)
