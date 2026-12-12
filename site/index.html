@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run your own Lumaely server</title>
+<meta name="description" content="Step-by-step guide: install a Lumaely server on your own computer and pair your devices with it.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+<aside>
+  <header class="top">
+    <img src="logo.svg" alt="">
+    <div><b>Lumaely Cloud</b><span>Run your own server</span></div>
+  </header>
+  <nav class="toc" aria-label="Contents">
+    <p class="toc-title" aria-hidden="true">Contents</p>
+    <ol>
+      <li><a href="#what-you-get">What you get</a></li>
+      <li><a href="#requirements">What you need</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#installer">What the installer did</a></li>
+      <li><a href="#modes">Local mode or domain mode</a></li>
+      <li><a href="#pair">Pair your first device</a></li>
+      <li><a href="#more-devices">More devices and people</a></li>
+      <li><a href="#recovery">Forgot the diary password</a></li>
+      <li><a href="#devices">See and remove devices</a></li>
+      <li><a href="#logs">Read the log</a></li>
+      <li><a href="#update">Update</a></li>
+      <li><a href="#backup">Back up and restore</a></li>
+      <li><a href="#trouble">Troubleshooting</a></li>
+      <li><a href="#reference">Command reference</a></li>
+    </ol>
+  </nav>
+</aside>
+
+<main>
+<h1>Run your own Lumaely server</h1>
+<p class="lead">This guide takes you from nothing to a Lumaely server on your own computer, ready to pair your devices. Follow the steps in order. Each step says what to type, what you should see, and why.</p>
+
+<section id="what-you-get">
+<h2>What you get</h2>
+<ul>
+  <li>A Lumaely server that runs on your computer. Your diary syncs to it instead of to the Lumaely cloud.</li>
+  <li>Your diary stays end-to-end encrypted. The server stores your entries and files, but it cannot read them.</li>
+  <li>One command, <code>lumaely</code>, to start, stop, pair, update and check the server. You never type Docker commands for daily use.</li>
+  <li>No email and no sign-up. You link each phone or computer with a one-time code from the server.</li>
+</ul>
+</section>
+
+<section id="requirements">
+<h2>What you need</h2>
+<ul>
+  <li><strong>A Mac or a Linux computer that stays on.</strong> Your devices sync only while it is on and the server is running.</li>
+  <li><strong>Docker</strong>, with Docker Compose 2.24.4 or newer. On a Mac, install <a href="https://docs.docker.com/desktop/setup/install/mac-install/">Docker Desktop</a> and open it once. On Linux, install <a href="https://docs.docker.com/engine/install/">Docker Engine</a> with the Compose plugin. Docker must run before you install. <code>docker compose version</code> prints your Compose version.</li>
+  <li><strong>curl.</strong> It is already on every Mac and on most Linux systems.</li>
+  <li><strong>A terminal.</strong> On a Mac: open the Terminal app (Applications → Utilities).</li>
+</ul>
+<div class="warn"><p><strong>The Lumaely app cannot pair with your own server yet.</strong> That support is not released. You can install and run the server today. You pair your devices once an app version with "My own server" is out.</p></div>
+<div class="note"><p><strong>Windows</strong> is not supported directly: the scripts are for macOS and Linux. Inside WSL 2 with Docker Desktop they may work, but this is not tested. There, set <a href="#lan-address"><code>LAN_ADDRESS</code></a> by hand.</p></div>
+<p>The server uses two ports on your computer: <strong>8443</strong> (devices on your home network connect here; or the port <code>lumaely ports --fix</code> chose, e.g. 9443) and <strong>8080</strong> (for domain mode; it listens on <code>127.0.0.1</code> only, so only this computer reaches it). If one is busy, <code>lumaely start</code> names it and prints the fix (<a href="#port-in-use">details</a>).</p>
+</section>
+
+<section id="install">
+<h2>Install</h2>
+<ol class="steps">
+  <li>
+    <p><strong>Check that Docker is running.</strong> Type this in the terminal and press Enter:</p>
+    <div class="cmd"><pre><code>docker info</code></pre></div>
+    <p>You should see many lines about Docker, and no error at the end.</p>
+    <ul>
+      <li><code>Cannot connect to the Docker daemon</code>: Docker is not running. Start it (on a Mac: open Docker Desktop and wait until it says it is running), then try again.</li>
+      <li><code>permission denied while trying to connect to the Docker daemon socket</code> (Linux): your user may not use Docker yet. Run <code>sudo usermod -aG docker "$(id -un)"</code>, then log out and log in again.</li>
+    </ul>
+  </li>
+  <li>
+    <p><strong>Run the installer</strong> as your own user, without <code>sudo</code>. Under <code>sudo</code>, the files would go to the administrator's (root's) home folder.</p>
+    <div class="cmd"><pre><code>curl -fsSL https://lumaely.github.io/cloud/install.sh | sh</code></pre></div>
+    <p>It downloads the server, creates your settings, starts everything and waits until the server is up. This takes a minute or two. Progress lines scroll by, starting with <code>Image</code>, <code>Volume</code> or <code>Container</code>.</p>
+    <p><strong>Success</strong> looks like this. The path shows your own home folder, e.g. <code>/home/you</code> on Linux:</p>
+    <div class="out"><pre><code>Lumaely is up to date and running.
+Keep /Users/you/lumaely/.env safe: your data needs these passwords.</code></pre></div>
+    <p>A few more lines may come between these two. These are fine:</p>
+    <ul>
+      <li><code>Could not find this computer's network address. …</code>: fix it with <a href="#lan-address">LAN_ADDRESS</a> before you pair.</li>
+      <li><code>To type lumaely without its full path, add … to your PATH with this command:</code>, followed by an <code>echo …</code> line and a <code>Then …</code> line: see step 3.</li>
+    </ul>
+    <p>If a port is busy, the installer ends with <code>Almost done:</code> and one command to run. Before that, the output names every busy port:</p>
+    <div class="out"><pre><code>Error response from daemon: … Bind for 0.0.0.0:8443 failed: port is already allocated
+
+lumaely: busy port(s): 8443. Another program uses them.
+Fix: run this command. It moves Lumaely to free ports and starts it:
+
+/Users/you/.local/bin/lumaely ports --fix
+
+Or do it by hand: …
+…
+Almost done: Lumaely is installed but a port is busy. Your files are in place: no need to install again.
+Run: /Users/you/.local/bin/lumaely ports --fix</code></pre></div>
+    <p>Run that last command exactly as printed (it includes the full path when needed).</p>
+    <p><strong>Failure</strong> for any other cause ends with these two lines. Fix the cause shown above them, then run the last command:</p>
+    <div class="out"><pre><code>Install failed: the server did not start (see the lumaely: lines above). Your files are in place: no need to install again.
+Fix it, then run: /Users/you/.local/bin/lumaely start</code></pre></div>
+    <p>Want to read the installer before running it? Download it, read it, then run it:</p>
+    <div class="cmd"><pre><code>curl -fsSLO https://lumaely.github.io/cloud/install.sh</code></pre></div>
+    <div class="cmd"><pre><code>sh install.sh</code></pre></div>
+  </li>
+  <li>
+    <p><strong>Only if the installer said "add … to your PATH":</strong> run the <code>echo …</code> line it printed, exactly as printed. It does the same as one of these:</p>
+    <p>zsh (the default shell on a Mac):</p>
+    <div class="cmd"><pre><code>echo 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; "$HOME/.zshrc"</code></pre></div>
+    <p>bash on Linux:</p>
+    <div class="cmd"><pre><code>echo 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; "$HOME/.bashrc"</code></pre></div>
+    <p>Then do what the installer's next line says: open a new terminal window, or log out and log in again. Why: <code>lumaely</code> is in <code>~/.local/bin</code>, and your shell does not look there yet. Until then, type the full path, e.g. <code>~/.local/bin/lumaely status</code>.</p>
+  </li>
+  <li>
+    <p><strong>Check that the server runs.</strong></p>
+    <div class="cmd"><pre><code>lumaely status</code></pre></div>
+    <p>You should see <code>Running.</code> If you see <code>Stopped. Run: lumaely start</code>, run <code>lumaely start</code>. It waits until the server is up, then prints <code>Lumaely is running. Next: lumaely pair</code>. A line starting with <code>lumaely: the server did not start</code> means an error: read <a href="#trouble">Troubleshooting</a>.</p>
+  </li>
+</ol>
+</section>
+
+<section id="installer">
+<h2>What the installer did</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Where</th><th>What</th></tr></thead>
+  <tbody>
+    <tr><td><code>~/lumaely/compose.yml</code></td><td>The list of programs that make the server: the Lumaely server, a PostgreSQL database and a MinIO file store. Running the installer again replaces this file.</td></tr>
+    <tr><td><code>~/lumaely/.env</code></td><td>Your settings and four random secrets made just for you: <code>SERVER_SECRET</code>, <code>DB_PASSWORD</code>, <code>MINIO_ROOT_USER</code>, <code>MINIO_ROOT_PASSWORD</code>. Also <code>PUBLIC_URL</code> (empty = local mode) and <code>LAN_ADDRESS</code> (this computer's address on your home network). Only you can read it. Running the installer again keeps it.</td></tr>
+    <tr><td><code>/usr/local/bin/lumaely</code> or <code>~/.local/bin/lumaely</code></td><td>The <code>lumaely</code> command. It goes to <code>/usr/local/bin</code> when your user can write there, else to <code>~/.local/bin</code>, so the installer never asks for your password.</td></tr>
+    <tr><td>Docker volumes</td><td>Where your data lives: <code>postgres_data</code> (accounts and encrypted entries), <code>minio_data</code> (encrypted files), <code>lumaely_data</code> (the server's certificate).</td></tr>
+  </tbody>
+</table></div>
+<div class="warn"><p><strong>Keep <code>~/lumaely/.env</code> safe and keep a copy.</strong> The database and the file store are locked with its secrets. Without it, a backup cannot be opened.</p></div>
+<p>The server starts again by itself after a reboot, as soon as Docker runs, unless you stopped it with <code>lumaely stop</code>. On a Mac, turn on "Start Docker Desktop when you sign in" in Docker Desktop's settings.</p>
+<h3 id="elsewhere">Install somewhere else</h3>
+<p>Set <code>LUMAELY_HOME</code> (default <code>~/lumaely</code>) and, if you want, <code>LUMAELY_BIN</code> (the folder for the command) for <code>sh</code>:</p>
+<div class="cmd"><pre><code>curl -fsSL https://lumaely.github.io/cloud/install.sh | LUMAELY_HOME=/data/lumaely sh</code></pre></div>
+<p>Every later <code>lumaely</code> command needs the same folder. Save it for every new terminal window, then open a new one.</p>
+<p>zsh (the default shell on a Mac):</p>
+<div class="cmd"><pre><code>echo 'export LUMAELY_HOME=/data/lumaely' &gt;&gt; "$HOME/.zshrc"</code></pre></div>
+<p>bash on Linux:</p>
+<div class="cmd"><pre><code>echo 'export LUMAELY_HOME=/data/lumaely' &gt;&gt; "$HOME/.bashrc"</code></pre></div>
+<p>Without it, <code>lumaely</code> says <code>no server in /Users/you/lumaely. Run the installer first.</code></p>
+</section>
+
+<section id="modes">
+<h2>Local mode or domain mode</h2>
+<p>The server works in one of two modes. It starts in local mode.</p>
+<div class="cards">
+  <div class="card">
+    <h3>Local mode (default)</h3>
+    <ul>
+      <li>Devices sync only when they are on the <strong>same network</strong> as the server, for example your home Wi-Fi.</li>
+      <li>The address looks like <code>https://192.168.1.20:8443</code>.</li>
+      <li>The server makes its own certificate. During pairing, the app pins it and from then on trusts only this server.</li>
+      <li>Nothing to set up.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Domain mode</h3>
+    <ul>
+      <li>Devices sync from <strong>anywhere</strong>, through your own domain, e.g. <code>https://diary.example.org</code>.</li>
+      <li>You need a domain name and a reverse proxy (for example Caddy or nginx) that serves HTTPS and forwards to <code>127.0.0.1:8080</code>, or to the port <code>lumaely ports --fix</code> chose (e.g. 18080).</li>
+      <li>For people who already run a website or a home server.</li>
+    </ul>
+  </div>
+</div>
+<h3>Switch to domain mode</h3>
+<ol class="steps">
+  <li>
+    <p><strong>Set up your reverse proxy</strong> on this computer, so <code>https://your-domain</code> forwards to <code>127.0.0.1:8080</code>, or to the port <code>lumaely ports --fix</code> chose (e.g. 18080). With Caddy, the whole configuration can be:</p>
+    <div class="out"><pre><code>diary.example.org {
+	reverse_proxy 127.0.0.1:8080
+}</code></pre></div>
+    <p>Check: once the next step is done, <code>https://your-domain/health</code> in a browser shows a short text with <code>"status":"ok"</code>.</p>
+  </li>
+  <li>
+    <p><strong>Tell the server its address.</strong> It must start with <code>https://</code>.</p>
+    <div class="cmd"><pre><code>lumaely domain https://diary.example.org</code></pre></div>
+    <p>You should see <code>Done. Pair your devices again: their saved address changed.</code> The server now serves plain HTTP for your proxy on port 8080, or on the port <code>lumaely ports --fix</code> chose (e.g. 18080). It trusts Docker's network (<code>172.16.0.0/12</code>) as the proxy, so each device gets its own rate limit. <code>TRUSTED_PROXIES</code> in <code>.env</code> changes that.</p>
+  </li>
+  <li><p><strong>Pair your devices again</strong> with <code>lumaely pair</code>. Devices paired in the other mode keep the old address.</p></li>
+</ol>
+<p>To go back to local mode: <code>lumaely domain --off</code>, then pair your devices again.</p>
+<p>Proxy on another computer? Create <code>~/lumaely/compose.override.yml</code> with the content below (needs Docker Compose 2.24.4 or newer), run <code>lumaely start</code>, and use your firewall so only the proxy reaches port 8080 (or the port you put first instead of <code>8080</code>, e.g. <code>"18080:8080"</code>).</p>
+<div class="out"><pre><code>services:
+  lumaely:
+    ports: !override
+      - "8080:8080"</code></pre></div>
+</section>
+
+<section id="pair">
+<h2>Pair your first device</h2>
+<div class="warn"><p><strong>Today you can run <code>lumaely pair</code> and get a code; you can pair a device once the app ships "My own server".</strong> The app steps below describe what the pairing protocol requires, not real app screens.</p></div>
+<p>Pairing links a device to your server. The server shows a QR code and a one-time code; the app reads one of them. The first device you pair creates the first account, called <code>user0</code>.</p>
+<ol class="steps">
+  <li>
+    <p><strong>Start pairing on the server computer.</strong> Make the terminal window big first: the QR code needs room.</p>
+    <div class="cmd"><pre><code>lumaely pair</code></pre></div>
+    <p>The terminal shows a live screen like this, with a QR code next to it or below it:</p>
+    <div class="out"><pre><code>Lumaely · pair a device — self-hosted server main
+
+[✓] Server running
+[!] Reachable only on your network: https://192.168.1.20:8443
+[✓] Server identity F1:FA:…:37:28
+
+[ ] Connect your device to the same network as this computer
+[ ] On your device: Lumaely → My own server
+[ ] Scan the code
+[ ] Waiting for your device to join user0…
+
+Code HM6V-AVEG-AP0C · expires in 09:58
+Can't scan? Type the code in the app.
+Dashes and capitals don't matter.
+
+q quit · r new code</code></pre></div>
+    <p class="cap">Your address, server identity and code differ. The word after "self-hosted server" is the server version: <code>main</code> for the latest image built from the main branch (what the installer uses), or a release tag such as <code>v1.2.0</code>.</p>
+    <p>What the lines mean:</p>
+    <ul>
+      <li><code>[✓] Server running</code>: the server answers. <code>[!] Server not responding</code>: it does not; wait a few seconds, then read <code>lumaely logs</code>.</li>
+      <li><code>[!] Reachable only on your network</code>: a reminder that you are in local mode, with the address the app will use. Its port is 8443 (or the port <code>lumaely ports --fix</code> chose, e.g. 9443). The <code>[!]</code> is normal here.</li>
+      <li><code>[✓] Server identity</code>: the start and end of your server certificate's fingerprint. <a href="#fingerprint"><code>lumaely logs | grep fingerprint</code></a> shows the full one.</li>
+      <li><code>On your device: Lumaely → My own server</code>: where the option will be in the app once it is released.</li>
+      <li><code>Code … · expires in</code>: the one-time code and the time left.</li>
+    </ul>
+    <p>In domain mode the screen differs. There is no server identity line and no same-network line:</p>
+    <div class="out"><pre><code>Lumaely · pair a device — hosted at diary.example.org
+
+[✓] Server running
+[✓] Reachable at https://diary.example.org
+[✓] Certificate valid until 2027-03-01
+
+[ ] On your device: Lumaely → My own server
+[ ] Scan the code
+[ ] Waiting for your device to join user0…</code></pre></div>
+    <p class="cap">Your domain and date differ. <code>Reachable at</code> repeats your <code>PUBLIC_URL</code>; it is not a test. The third line is one of two:</p>
+    <ul>
+      <li><code>[✓] Certificate valid until …</code>: your domain answers with a valid HTTPS certificate. It does not prove the domain reaches this server.</li>
+      <li><code>[!] Couldn't confirm, check from your phone</code>: the domain did not answer over HTTPS.</li>
+    </ul>
+    <p>To check the server itself, open <code>https://your-domain/health</code>. Look for <code>"status":"ok"</code>.</p>
+  </li>
+  <li><p><strong>Connect the device to the same Wi-Fi</strong> as the server computer (local mode only). A guest network often blocks devices from seeing each other: use your main network.</p></li>
+  <li>
+    <p><strong>On the device (upcoming app support).</strong> The pairing protocol needs the app to:</p>
+    <ul>
+      <li>read the code from the QR code, or take it typed in. Dashes and upper or lower case do not matter, e.g. <code>HM6V-AVEG-AP0C</code> or <code>hm6vavegap0c</code>;</li>
+      <li>in local mode, pin the certificate it sees, and prove with the code that it talks to the server that issued it. A device in the middle fails this proof;</li>
+      <li>for the first device of an account, create the diary password and a recovery key on the device. Neither leaves the device; the server cannot reset them.</li>
+    </ul>
+    <div class="warn"><p><strong>Write down the recovery key and keep it safe.</strong> The app is expected to show it once, when it creates the account on the first device. It is the only way back into the diary if you forget the password. Keep it on paper or in a password manager, away from the device, and not on the server.</p></div>
+  </li>
+  <li>
+    <p><strong>Check the screen.</strong> When the device has joined, the last line becomes:</p>
+    <div class="out"><pre><code>[✓] Paired: iPhone 15 as user0</code></pre></div>
+    <p class="cap">The device name is the one the app sends.</p>
+    <p>The pairing screen closes by itself. The device is now linked for good: it stays signed in until you remove it.</p>
+  </li>
+</ol>
+<h3>About the code</h3>
+<ul>
+  <li>It is 12 letters and digits shown as <code>XXXX-XXXX-XXXX</code>.</li>
+  <li>It works <strong>once</strong> and only for <strong>10 minutes</strong>.</li>
+  <li>After 5 wrong tries it stops working.</li>
+  <li>Press <code>r</code> for a new code: the old one stops working. Press <code>q</code> (or Ctrl+C) to quit: the code stops working.</li>
+  <li>Only one code per account works at a time. A second <code>lumaely pair</code> for the same account replaces the first one's code; the first screen then says <code>replaced by another lumaely pair</code>.</li>
+  <li>When the time is up the screen says <code>expired, press r for a new code</code>.</li>
+</ul>
+<p>Terminal cannot show the live screen, e.g. over a simple remote connection? Use <code>lumaely pair --plain</code>. <code>lumaely pair</code> uses this plain mode by itself when its input or output is not a terminal, e.g. <code>lumaely pair &gt; pair.txt</code>, or from cron or CI. It prints the screen once, ending with <code>Ctrl+C quit</code>. Then it waits; the countdown does not move. Within 2 seconds of a device joining, one line appears below and the command ends:</p>
+<div class="out"><pre><code>[✓] Paired: iPhone 15 as user0</code></pre></div>
+<p>If nobody joins within 10 minutes, it ends with <code>2026/12/13 08:40:00 the code expired; run lumaely pair again</code>. Errors of <code>lumaely pair</code> and <code>lumaely devices</code> start with the date and time like this. This page leaves that part out from here on.</p>
+</section>
+
+<section id="more-devices">
+<h2>More devices and people</h2>
+<h3>Another device of the same diary</h3>
+<p>Run the same command again. The account already exists, so the protocol asks the app for that diary's password instead of creating a new one.</p>
+<div class="cmd"><pre><code>lumaely pair</code></pre></div>
+<p>For another account than <code>user0</code>, name it:</p>
+<div class="cmd"><pre><code>lumaely pair --user user1</code></pre></div>
+<p>If that account does not exist, <code>lumaely pair --user user1</code> prints <code>no account user1; `lumaely devices` shows the accounts that have a paired device, `lumaely pair --new-user` adds one</code>. Each line of <code>lumaely devices</code> is a paired device, with its account in the <code>LABEL</code> column.</p>
+<h3>Another person, with their own diary</h3>
+<div class="cmd"><pre><code>lumaely pair --new-user</code></pre></div>
+<p>The new account gets the next free number: <code>user0</code> when there is none, else e.g. <code>user1</code>. The screen shows it: <code>Waiting for your device to join user1…</code>. That person pairs their device and picks their own diary password. Each account is separate, with its own password.</p>
+<p><code>--user</code> and <code>--new-user</code> cannot be used together. <code>lumaely pair --help</code> lists every case.</p>
+</section>
+
+<section id="recovery">
+<h2>Forgot the diary password</h2>
+<p>The recovery key replaces the password. It is the key the app showed when it created the account, which you wrote down then (<a href="#pair">Pair your first device</a>). On the server you only start pairing; the rest happens on the device.</p>
+<ol class="steps">
+  <li><p><strong>Start pairing for that account:</strong> <code>lumaely pair</code> for <code>user0</code>, or <code>lumaely pair --user user1</code> for another one.</p></li>
+  <li><p><strong>On the device (upcoming app support):</strong> the protocol lets the app send proof of the recovery key instead of the password, with a new password. The recovery key and the new password stay on the device.</p></li>
+  <li><p><strong>Pair the account's other devices again.</strong> Recovery signs out every other device of that account, so whoever knew the old password loses access.</p></li>
+</ol>
+<div class="warn"><p>Without the password and without the recovery key, nobody can open the diary, not even the server owner. This is what end-to-end encryption means.</p></div>
+</section>
+
+<section id="devices">
+<h2>See and remove devices</h2>
+<div class="cmd"><pre><code>lumaely devices</code></pre></div>
+<p>You see one line per paired device, or <code>No paired devices.</code> For example:</p>
+<div class="out"><pre><code>ID                                    LABEL  DEVICE     PLATFORM  PAIRED            LAST SEEN
+3f2b9c1e-6a4d-4e8b-9f21-0c7d5e8a1b23  user0  iPhone 15  ios       2026-12-12 21:04  2026-12-13 08:30</code></pre></div>
+<p><code>LABEL</code> is the account. <code>PAIRED</code> and <code>LAST SEEN</code> are in UTC. Add <code>--user user1</code> to see only one account. If that account does not exist, <code>lumaely devices --user user1</code> prints <code>no account with that label</code>.</p>
+<p>Lost a phone? Remove it with its <code>ID</code>:</p>
+<div class="cmd"><pre><code>lumaely devices --revoke 3f2b9c1e-6a4d-4e8b-9f21-0c7d5e8a1b23</code></pre></div>
+<p>You should see <code>Revoked 3f2b9c1e-6a4d-4e8b-9f21-0c7d5e8a1b23. That device must pair again.</code> The device is signed out for good. A wrong ID prints <code>no paired device with that id</code> and changes nothing.</p>
+</section>
+
+<section id="logs">
+<h2>Read the log</h2>
+<p>The log is what the server writes while it runs. It helps when something does not work.</p>
+<div class="cmd"><pre><code>lumaely logs</code></pre></div>
+<p>It prints the last 200 lines, then ends. Its first line is <code>Showing the latest log lines. To follow live, run: lumaely logs --real-time</code>. Each log line starts with <code>lumaely-1  |</code>, most then with the date and time.</p>
+<p>Lines from earlier runs, such as a failed start, can be there too. The newest are at the bottom: check their time. A new <code>lumaely start</code> erases the log of a failed start, so read it first.</p>
+<p>To watch new lines as they come, for example while a device pairs:</p>
+<div class="cmd"><pre><code>lumaely logs --real-time</code></pre></div>
+<p>This one does not end by itself: it shows each new line until you press Ctrl+C. The server keeps running.</p>
+<h3 id="fingerprint">Full server identity</h3>
+<p>In local mode, each start writes the full certificate fingerprint:</p>
+<div class="cmd"><pre><code>lumaely logs | grep fingerprint</code></pre></div>
+<p>The last line it prints looks like <code>lumaely-1  | 2026/12/13 08:30:00 serving HTTPS on :8443, certificate fingerprint f1fa1bb3…</code>, with your own fingerprint and port (<code>:9443</code> if you <a href="#port-in-use">changed it</a>). If it prints nothing, wait 10 seconds and run it again: the line comes once the server has finished starting. If it still prints nothing, the last start is more than 200 lines back: run <code>lumaely stop &amp;&amp; lumaely start</code>, then try again.</p>
+</section>
+
+<section id="update">
+<h2>Update</h2>
+<div class="cmd"><pre><code>lumaely update</code></pre></div>
+<p>It downloads the latest server and restarts it. You should see <code>Lumaely is up to date and running.</code> If the download fails (no internet, for example), it starts the server you already have and says <code>Lumaely is running (not updated: download failed).</code> Your data, your settings and your paired devices stay. The database is upgraded at start when needed.</p>
+<p>To also update <code>compose.yml</code> and the <code>lumaely</code> command, run the installer again: it keeps your <code>.env</code>.</p>
+</section>
+
+<section id="backup">
+<h2>Back up and restore</h2>
+<p>A backup is two files: the backup file that <code>lumaely backup</code> makes, and a copy of your <code>.env</code>. The backup file holds the install's three Docker volumes. Their names start with the Compose project name, <code>lumaely-self-hosted</code> by default: <code>lumaely-self-hosted_postgres_data</code>, <code>lumaely-self-hosted_minio_data</code> and <code>lumaely-self-hosted_lumaely_data</code>. <code>docker volume ls</code> shows them.</p>
+<div class="warn"><p><strong>The backup file is sensitive.</strong> It holds your server's private key and every account's data (encrypted entries and files). <code>lumaely backup</code> makes it readable by you only. Store it like <code>.env</code>: never in a shared or public place.</p></div>
+<h3>Make a backup</h3>
+<ol class="steps">
+  <li><p><strong>Make the backup file.</strong> The server stops during the copy and starts again after it. This writes the file into your home folder:</p>
+    <div class="cmd"><pre><code>cd ~ &amp;&amp; lumaely backup</code></pre></div>
+    <p>The first time, Docker may download the small <code>alpine:3</code> image and print a few download lines. At the end you should see:</p>
+    <div class="out"><pre><code> Container lumaely-self-hosted-lumaely-1 Stopping
+…
+Backup saved: /Users/you/lumaely-backup-2026-12-13-0830.tar.gz
+Keep it private, together with a copy of /Users/you/lumaely/.env: the backup needs those passwords.
+ Container lumaely-self-hosted-lumaely-1 Creating
+…
+Lumaely is running again.</code></pre></div>
+    <p class="cap"><code>Backup saved:</code> means the file is complete. <code>Lumaely is running again.</code> means the server came back. If a <code>lumaely: the server did not start</code> line comes instead, the backup is still good: read <a href="#trouble">Troubleshooting</a>. Each backup gets its own file, named by date and time. A second backup in the same minute stops with <code>… already exists</code>. Wait a minute, or give a name, e.g. <code>lumaely backup ~/before-update.tar.gz</code>.</p></li>
+  <li><p><strong>Note the server identity</strong> (local mode), to check a restore later:</p>
+    <div class="cmd"><pre><code>lumaely logs | grep fingerprint</code></pre></div>
+    <p>Write down the long letters and digits after <code>certificate fingerprint</code> on the last line. If it prints nothing, wait 10 seconds and run it again. In domain mode there is no such line; skip this step.</p></li>
+  <li><p><strong>Copy two files somewhere safe</strong>, for example an external disk: the backup file named in <code>Backup saved:</code> and <code>~/lumaely/.env</code>. The backup cannot be opened without that <code>.env</code>.</p></li>
+</ol>
+<h3>Restore, for example on a new computer</h3>
+<ol class="steps">
+  <li><p><strong><a href="#install">Install</a></strong>. This makes a new, empty server.</p></li>
+  <li><p><strong>Put your saved <code>.env</code> in place</strong>: copy it over <code>~/lumaely/.env</code>. Copy the backup file to your home folder. Then make both readable by you only again (a copy from a USB disk may lose that). <code>ls ~/lumaely-backup-*</code> lists your backup files:</p>
+    <div class="cmd"><pre><code>chmod 600 ~/lumaely/.env ~/lumaely-backup-*.tar.gz</code></pre></div>
+    <p>If you gave your backup another name, use that name instead, in <code>chmod</code> and in the next step.</p>
+    <p>On a new computer, check <a href="#lan-address"><code>LAN_ADDRESS</code></a> in <code>.env</code>. Do not run <code>lumaely start</code> now: the new, empty data does not match the saved <code>.env</code>.</p></li>
+  <li><p><strong>Restore.</strong> On a computer that already holds data, this replaces all of it, as the <code>yes</code> question says. If unsure, make a fresh backup first. Type this, with <code>2026-12-13-0830</code> replaced by the date and time in your backup file's name:</p>
+    <div class="out"><pre><code>lumaely restore ~/lumaely-backup-2026-12-13-0830.tar.gz</code></pre></div>
+    <p>It first checks that the file is a readable Lumaely backup. If not, it prints <code>… is not a readable Lumaely backup; nothing changed</code> and stops. Then it asks:</p>
+    <div class="out"><pre><code>This erases all data of the server in /Users/you/lumaely and replaces it with /Users/you/lumaely-backup-2026-12-13-0830.tar.gz.
+Type yes to continue:</code></pre></div>
+    <p>Type <code>yes</code> and press Enter. Anything else changes nothing. It ends with <code>Restored and running. Check the server identity: lumaely logs | grep fingerprint</code>.</p></li>
+  <li><p><strong>Check:</strong> run <code>lumaely logs | grep fingerprint</code>. If it prints nothing, wait 10 seconds and run it again. The last line shows the fingerprint you wrote down, so your devices still trust the server. If the computer's address changed, pair your devices again.</p></li>
+</ol>
+</section>
+
+<section id="trouble">
+<h2>Troubleshooting</h2>
+<p>The messages below leave out the date and time that start some of them.</p>
+<dl class="trouble">
+  <dt><code>Install failed: Docker is not installed. …</code></dt>
+  <dd>Install Docker: Docker Desktop on a Mac, Docker Engine with the Compose plugin on Linux. Then run the installer again.</dd>
+
+  <dt id="docker-group"><code>Install failed: Docker is installed but not running, or this user cannot use it. …</code> or <code>permission denied while trying to connect to the Docker daemon socket</code></dt>
+  <dd>Start Docker. On Linux, if Docker runs, add yourself to the <code>docker</code> group with <code>sudo usermod -aG docker "$(id -un)"</code>, log out and log in again, then run the installer again.</dd>
+
+  <dt><code>lumaely: needs Docker Compose 2.24.4 or newer</code> or <code>lumaely: Docker Compose … is too old</code></dt>
+  <dd>Update Docker (Docker Desktop on a Mac, the Compose plugin on Linux: <a href="https://docs.docker.com/compose/install/">guide</a>). <code>docker compose version</code> must print 2.24.4 or newer. The old <code>docker-compose</code> command is not supported.</dd>
+
+  <dt><code>lumaely: command not found</code> (or <code>zsh: command not found: lumaely</code>)</dt>
+  <dd>The command is in <code>~/.local/bin</code>, which is not on your PATH yet. Do step 3 of <a href="#install">Install</a>. Or type the full path: <code>~/.local/bin/lumaely</code>.</dd>
+
+  <dt id="lan-address"><code>Could not find this computer's network address. …</code> or, on the pairing screen, <code>[!] Set LAN_ADDRESS in .env: your phone can't reach 172.…</code></dt>
+  <dd>
+    <p>The server runs inside Docker and cannot see your computer's address on your home network. You write it into <code>.env</code> yourself.</p>
+    <ol>
+      <li>Find the address. It looks like <code>192.168.1.20</code>.
+        <ul>
+          <li>Mac: <code>ipconfig getifaddr en0</code>. If it prints nothing, try <code>ipconfig getifaddr en1</code>.</li>
+          <li>Linux: <code>ip route get 1.1.1.1</code>. The address is the word after <code>src</code>.</li>
+        </ul>
+      </li>
+      <li>Open <code>~/lumaely/.env</code> in a text editor, e.g. <code>nano ~/lumaely/.env</code>. Set the line to <code>LAN_ADDRESS=192.168.1.20</code> with your address. Save.</li>
+      <li>Run <code>lumaely start</code> to apply it, then <code>lumaely pair</code>.</li>
+    </ol>
+    <p>Your router may give the computer a new address later. Reserve a fixed address for it in your router's settings, or repeat these steps and pair again.</p>
+  </dd>
+
+  <dt id="port-in-use"><code>port is already allocated</code> or <code>address already in use</code></dt>
+  <dd>
+    <p>Another program uses a port Lumaely needs. <code>lumaely start</code> then checks both ports and names the fix. Run it:</p>
+    <div class="cmd"><pre><code>lumaely ports --fix</code></pre></div>
+    <p>It moves Lumaely to free ports, then starts it. You should see:</p>
+    <div class="out"><pre><code>8443 busy
+8080 busy
+Wrote /Users/you/lumaely/compose.override.yml:
+…
+Devices on your network now connect to port 9443.
+Lumaely is running. Next: lumaely pair</code></pre></div>
+    <p>If you already had a <code>compose.override.yml</code>, it also says <code>Saved your previous compose.override.yml as compose.override.yml.bak-20261213-083000.</code> (the date and time of the fix). Each fix makes a new backup; none is overwritten. Right after the installer, <code>lumaely</code> may not be on your PATH yet: use the full path it printed, e.g. <code>~/.local/bin/lumaely ports --fix</code>.</p>
+    <p>To only check the ports, run <code>lumaely ports</code>. It changes nothing and prints one of these:</p>
+    <ul>
+      <li>one line per port, such as <code>8443 busy</code> or <code>8080 free</code>, then <code>Fix: lumaely ports --fix</code> if one is busy, or <code>No busy port.</code> if none is;</li>
+      <li><code>Lumaely is running: its ports work.</code> when the server runs.</li>
+    </ul>
+    <p><strong>By hand instead:</strong> run the block for your case: <a href="#port-both">both busy</a>, <a href="#port-8443">only 8443</a> or <a href="#port-8080">only 8080</a>. Each block replaces <code>~/lumaely/compose.override.yml</code> (the installer never touches that file). If you wrote one yourself, edit it instead. If you set <code>LUMAELY_HOME</code>, use your folder. Right after the installer, change the last line to the full path, e.g. <code>~/.local/bin/lumaely start</code>.</p>
+    <h3 id="port-both">Both 8443 and 8080 busy</h3>
+    <div class="cmd file"><pre><code>cat &gt; ~/lumaely/compose.override.yml &lt;&lt;'EOF'
+services:
+  lumaely:
+    ports: !override
+      - "9443:9443"
+      - "127.0.0.1:18080:8080"
+    environment:
+      HTTPS_PORT: "9443"
+EOF
+lumaely start</code></pre></div>
+    <h3 id="port-8443">Only 8443 busy</h3>
+    <div class="cmd file"><pre><code>cat &gt; ~/lumaely/compose.override.yml &lt;&lt;'EOF'
+services:
+  lumaely:
+    ports: !override
+      - "9443:9443"
+      - "127.0.0.1:8080:8080"
+    environment:
+      HTTPS_PORT: "9443"
+EOF
+lumaely start</code></pre></div>
+    <h3 id="port-8080">Only 8080 busy</h3>
+    <div class="cmd file"><pre><code>cat &gt; ~/lumaely/compose.override.yml &lt;&lt;'EOF'
+services:
+  lumaely:
+    ports: !override
+      - "8443:8443"
+      - "127.0.0.1:18080:8080"
+EOF
+lumaely start</code></pre></div>
+    <p>You should see <code>Lumaely is running. Next: lumaely pair</code>. Devices now use port 9443 if you moved 8443; the pairing screen shows it. In domain mode with 8080 moved, point your proxy to <code>127.0.0.1:18080</code>. Still busy? Pick other numbers: keep both numbers of the first line and <code>HTTPS_PORT</code> equal.</p>
+  </dd>
+
+  <dt><code>lumaely: the server is not running. Run: lumaely start</code></dt>
+  <dd><code>pair</code>, <code>devices</code> and <code>version</code> need a running server. Run <code>lumaely start</code>. Make sure Docker runs.</dd>
+
+  <dt><code>[!] Server not responding</code> on the pairing screen</dt>
+  <dd>The server is still starting, or it stopped with an error. Wait a few seconds and try again. Then read <code>lumaely logs</code>: the last lines say what went wrong.</dd>
+
+  <dt><code>lumaely start</code> says <code>required variable SERVER_SECRET is missing a value: set SERVER_SECRET in .env</code></dt>
+  <dd>That line of <code>.env</code> is empty (the same goes for <code>DB_PASSWORD</code>, <code>MINIO_ROOT_USER</code>, <code>MINIO_ROOT_PASSWORD</code>). Nothing started. Put your saved value back, or, on a new server with no data, a random one (make it with <code>openssl rand -hex 32</code>). Then run <code>lumaely start</code>.</dd>
+
+  <dt><code>lumaely: the server did not start. See: lumaely logs (latest lines at the bottom) and …</code></dt>
+  <dd>
+    <p>The server started, then stopped or kept restarting. Run <code>lumaely logs</code> now: a new <code>lumaely start</code> erases this log. Read the <strong>last</strong> lines; check their time. Common causes:</p>
+    <ul>
+      <li><code>SERVER_SECRET must be set to a random value (openssl rand -hex 32)</code> (or another secret's name): that secret in <code>.env</code> is still <code>change-me</code>. Put a random value there, then <code>lumaely start</code>. Never change these secrets on a server that already holds data: the database keeps the old one.</li>
+      <li><code>database migration failed</code> or <code>object storage init error</code>: the database or the file store is not reachable. Run <code>lumaely start</code> once more; if it repeats, ask for help with those lines.</li>
+    </ul>
+  </dd>
+
+  <dt>The device cannot reach the server (local mode)</dt>
+  <dd>Check that the device is on the same network, not a guest network; that the address on the pairing screen is your computer's current address; and that the computer is awake.</dd>
+
+  <dt><code>[!] Couldn't confirm, check from your phone</code> (domain mode)</dt>
+  <dd>The server could not open <code>https://your-domain/health</code> itself. Open that address in your phone's browser: you should see a short text with <code>"status":"ok"</code>. If not, check your proxy and your domain's certificate.</dd>
+
+  <dt><code>the code expired; run lumaely pair again</code> or <code>Code … · expired</code></dt>
+  <dd>The 10 minutes passed. Press <code>r</code> on the live screen, or run <code>lumaely pair</code> again.</dd>
+
+  <dt><code>no server in /Users/you/lumaely. Run the installer first.</code></dt>
+  <dd>The command cannot find <code>compose.yml</code> in that folder. Run the installer, or set <code>LUMAELY_HOME</code> to the folder you installed into, e.g. <code>export LUMAELY_HOME=/data/lumaely</code> (<a href="#elsewhere">keep it for new windows</a>).</dd>
+</dl>
+</section>
+
+<section id="reference">
+<h2>Command reference</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Command</th><th>Does</th></tr></thead>
+  <tbody>
+    <tr><td><code>lumaely start</code></td><td>Starts the server in the background. It also restarts after a reboot, unless you stopped it.</td></tr>
+    <tr><td><code>lumaely stop</code></td><td>Stops the server. Your data stays.</td></tr>
+    <tr><td><code>lumaely status</code></td><td>Prints <code>Running.</code> or <code>Stopped. Run: lumaely start</code>.</td></tr>
+    <tr><td><code>lumaely pair</code></td><td>Links a device to <code>user0</code>. Options: <code>--user userN</code>, <code>--new-user</code>, <code>--plain</code>, <code>--help</code>.</td></tr>
+    <tr><td><code>lumaely devices</code></td><td>Lists paired devices. Options: <code>--user userN</code>, <code>--revoke ID</code>.</td></tr>
+    <tr><td><code>lumaely domain URL</code></td><td>Switches to domain mode. <code>lumaely domain --off</code> goes back to local mode. Pair devices again after either.</td></tr>
+    <tr><td><code>lumaely update</code></td><td>Downloads the latest server and restarts it.</td></tr>
+    <tr><td><code>lumaely logs</code></td><td>Prints the latest 200 log lines and ends. Same as <code>--snapshot</code>. <code>--real-time</code> (or <code>-f</code>) follows the log until Ctrl+C.</td></tr>
+    <tr><td><code>lumaely backup [FILE]</code></td><td>Stops the server, saves all data to one private file (default <code>lumaely-backup-</code> date and time, in the current folder), then starts it again if it was running.</td></tr>
+    <tr><td><code>lumaely restore FILE</code></td><td>Replaces all data with a backup, after you type <code>yes</code>.</td></tr>
+    <tr><td><code>lumaely ports</code></td><td>Prints <code>busy</code> or <code>free</code> for each server port. <code>--fix</code> moves Lumaely to free ports (an existing <code>compose.override.yml</code> is saved as <code>compose.override.yml.bak-</code> date and time) and starts it.</td></tr>
+    <tr><td><code>lumaely version</code></td><td>Prints the server version: <code>main</code>, or a release tag such as <code>v1.2.0</code>.</td></tr>
+    <tr><td><code>lumaely help</code></td><td>Lists the commands.</td></tr>
+  </tbody>
+</table></div>
+</section>
+
+<footer>
+  <p>Lumaely Cloud is open source: <a href="https://github.com/Lumaely/cloud">github.com/Lumaely/cloud</a>. The installer this page uses is <a href="install.sh">install.sh</a>, copied from <code>deploy/self-hosted/install.sh</code>.</p>
+  <p>Fonts: Newsreader and Plus Jakarta Sans, under the SIL Open Font License (<a href="fonts/OFL-Newsreader.txt">Newsreader</a>, <a href="fonts/OFL-PlusJakartaSans.txt">Plus Jakarta Sans</a>).</p>
+</footer>
+<p id="copy-status" class="sr-only" aria-live="polite"></p>
+</main>
+</div>
+<script>
+const copyStatus = document.getElementById("copy-status");
+for (const block of document.querySelectorAll(".cmd")) {
+  const text = block.querySelector("code").textContent;
+  const button = document.createElement("button");
+  button.className = "copy";
+  button.type = "button";
+  button.textContent = "Copy";
+  button.setAttribute("aria-label", "Copy command: " + text);
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+      copyStatus.textContent = "Command copied.";
+    } catch {
+      button.textContent = "Copy failed";
+      copyStatus.textContent = "Copy failed. Select the command and copy it by hand.";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  });
+  block.appendChild(button);
+}
+
+// Inline commands a reader can run as is; placeholders (FILE, URL, ID, […], …) stay plain.
+const runnable = /^(lumaely|~\/\.local\/bin\/lumaely|docker|sudo|openssl|ipconfig|ip|nano|ls|export) /;
+const placeholder = /\b(FILE|URL|ID)\b|\[|…/;
+const copyIcon = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
+const doneIcon = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>';
+for (const code of document.querySelectorAll("main code")) {
+  const text = code.textContent;
+  if (code.closest("pre, a, .cmd, .out") || !runnable.test(text) || placeholder.test(text)) continue;
+  const button = document.createElement("button");
+  button.className = "copy-inline";
+  button.type = "button";
+  button.innerHTML = copyIcon;
+  button.setAttribute("aria-label", "Copy command: " + text);
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.innerHTML = doneIcon;
+      copyStatus.textContent = "Command copied.";
+    } catch {
+      copyStatus.textContent = "Copy failed. Select the command and copy it by hand.";
+    }
+    setTimeout(() => { button.innerHTML = copyIcon; }, 1500);
+  });
+  code.after(button);
+}
+
+const tocLinks = new Map([...document.querySelectorAll("nav.toc a")].map(a => [a.hash.slice(1), a]));
+const sections = [...document.querySelectorAll("main section[id]")].filter(s => tocLinks.has(s.id));
+let current;
+function markCurrentSection() {
+  const line = window.innerHeight * 0.3;
+  let active = sections[0];
+  for (const s of sections) if (s.getBoundingClientRect().top <= line) active = s;
+  if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) active = sections[sections.length - 1];
+  if (active === current) return;
+  if (current) tocLinks.get(current.id).removeAttribute("aria-current");
+  const link = tocLinks.get(active.id);
+  link.setAttribute("aria-current", "location");
+  current = active;
+  // Keep the active entry visible in the scrolling sidebar; the mobile nav is not scrollable.
+  const nav = link.closest("nav.toc");
+  if (nav.scrollHeight > nav.clientHeight) {
+    const top = link.getBoundingClientRect().top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const bottom = top + link.offsetHeight;
+    if (top < nav.scrollTop) nav.scrollTop = top;
+    else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+  }
+}
+let ticking = false;
+addEventListener("scroll", () => {
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(() => { markCurrentSection(); ticking = false; });
+}, { passive: true });
+addEventListener("resize", markCurrentSection);
+markCurrentSection();
+</script>
+</body>
+</html>

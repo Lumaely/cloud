@@ -25,6 +25,7 @@ Dockerfile          production image
 Dockerfile.dev      dev image with live reload
 docker-compose.yml  production stack
 deploy/self-hosted/ self-hosting compose.yml and .env.example
+site/               self-hosting tutorial, published to GitHub Pages
 src/cmd/pairclient/ test client playing the app for pairing (not shipped)
 docker-compose-dev.yml
 go.mod  go.sum  README.md  .env.sample
@@ -229,13 +230,15 @@ flowchart LR
 
 ### Install
 
-Needs Docker. One command sets up `~/lumaely` (compose file, `.env` with generated secrets, detected `LAN_ADDRESS`), installs the `lumaely` command and starts the server:
+Step-by-step tutorial, from install to pairing: https://lumaely.github.io/cloud/.
+
+Needs Docker with Compose 2.24.4 or newer (`lumaely` refuses older ones). One command sets up `~/lumaely` (compose file, `.env` with generated secrets, detected `LAN_ADDRESS`), installs the `lumaely` command and starts the server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/install.sh | sh
+curl -fsSL https://lumaely.github.io/cloud/install.sh | sh
 ```
 
-To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates `compose.yml` and the command, and keeps `.env`. Under `sudo`, files go to root's home: set `LUMAELY_HOME`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
+To read it first: `curl -fsSLO https://lumaely.github.io/cloud/install.sh`, read it, then `sh install.sh`. The installer downloads `compose.yml` and the command from this repository's `main`. Running it again updates `compose.yml` and the command, and keeps `.env`. Run it as your user, not with `sudo`: under `sudo`, files go to root's home. Env overrides: `LUMAELY_HOME` (default `~/lumaely`; e.g. `curl -fsSL https://lumaely.github.io/cloud/install.sh | LUMAELY_HOME=/data/lumaely sh`, then export the same `LUMAELY_HOME` for every `lumaely` command), `LUMAELY_BIN` (default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
 
 `.env` holds:
 
@@ -246,7 +249,7 @@ To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `
 | `LAN_ADDRESS` | local mode: this computer's address on your home network, put in the QR code. The container cannot see it. |
 | `TRUSTED_PROXIES` | domain mode: your proxy's IP or CIDR, for per-device rate limits. |
 
-Proxy on another host, `~/lumaely/compose.override.yml` (firewall 8080 to the proxy):
+Proxy on another host, `~/lumaely/compose.override.yml` (firewall 8080 to the proxy; `!override` needs Docker Compose 2.24.4 or newer):
 
 ```yaml
 services:
@@ -273,11 +276,15 @@ services:
 | `lumaely ports [--fix]` | shows whether the server's ports are free; `--fix` writes a `compose.override.yml` with free ports (an existing one is saved as `compose.override.yml.bak-DATE-TIME`, never overwritten) and starts |
 | `lumaely version` | prints the version |
 
-Scan the QR code from the app (Lumaely → My own server), or type the code. The certificate stays in `lumaely_data`, so paired devices keep trusting the server across restarts and updates.
+The app does not pair with a self-hosted server yet; `pair` serves the protocol in [API.md](src/docs/API.md#self-hosted), and its screen names the upcoming app entry, Lumaely → My own server. The certificate stays in `lumaely_data`, so paired devices keep trusting the server across restarts and updates.
 
 ### Image
 
 `.github/workflows/publish.yaml` pushes `ghcr.io/lumaely/cloud` for `linux/amd64` and `linux/arm64`: `latest` and `sha-…` from `main`, `X.Y.Z` and `X.Y` from `vX.Y.Z` tags. The GHCR package must be public for installs without a login.
+
+### Tutorial site
+
+`.github/workflows/pages.yaml` publishes `site/` with `deploy/self-hosted/install.sh` at its root to https://lumaely.github.io/cloud/, on each push to `main` that changes either. Repository setting: Settings → Pages → Source: GitHub Actions. Preview locally: copy both into one folder and run `python3 -m http.server` there.
 
 ### Back up
 
@@ -287,7 +294,7 @@ Scan the QR code from the app (Lumaely → My own server), or type the code. The
 | `minio_data` | files (encrypted) |
 | `lumaely_data` | local-mode certificate; losing it means pairing every device again |
 
-Keep `.env` too: the database and storage need the same passwords.
+Keep `.env` too: the database and storage need the same passwords. `lumaely backup` and `lumaely restore` handle all three; steps in the [tutorial](https://lumaely.github.io/cloud/#backup).
 
 ### Test client
 
