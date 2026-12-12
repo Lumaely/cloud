@@ -111,7 +111,10 @@ func serve(version string) error {
 	pruned := make(chan struct{})
 	go func() {
 		defer close(pruned)
-		handlers.PruneEmailCodesEvery(pruneCtx, db, pruneInterval)
+		// Self-hosted serves no email routes, so it never stores email codes.
+		if cfg.Mode == handlers.ModeCloud {
+			handlers.PruneEmailCodesEvery(pruneCtx, db, pruneInterval)
+		}
 	}()
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

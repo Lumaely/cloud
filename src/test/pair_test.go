@@ -486,7 +486,7 @@ func TestIntegrationPairFinishIsAtomic(t *testing.T) {
 	}
 }
 
-func TestIntegrationSelfHostedRelogin(t *testing.T) {
+func TestIntegrationAccountSelfHostedRelogin(t *testing.T) {
 	s := newSelfHosted(t, "")
 	a, first := s.pairFirst()
 
@@ -517,7 +517,7 @@ func TestIntegrationSelfHostedRelogin(t *testing.T) {
 	expect(t, s.relogin("user0", first.DeviceSecret, a.authKey), http.StatusUnauthorized)
 }
 
-func TestIntegrationSelfHostedLoginRateLimitedPerDevice(t *testing.T) {
+func TestIntegrationAccountSelfHostedLoginRateLimitedPerDevice(t *testing.T) {
 	s := newSelfHosted(t, "")
 	secret := randomBytes(t, 32)
 	for i := range 10 {
@@ -530,7 +530,7 @@ func TestIntegrationSelfHostedLoginRateLimitedPerDevice(t *testing.T) {
 	expect(t, s.doFrom("10.0.1.2", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)}), http.StatusUnauthorized)
 }
 
-func TestIntegrationSelfHostedSessionsUncapped(t *testing.T) {
+func TestIntegrationDeviceSelfHostedSessionsUncapped(t *testing.T) {
 	s := newSelfHosted(t, "")
 	a, _ := s.pairFirst()
 	for range 50 {
@@ -547,14 +547,14 @@ func TestIntegrationSelfHostedSessionsUncapped(t *testing.T) {
 	expect(t, s.do(http.MethodGet, "/users/me", a.token, nil), http.StatusOK)
 }
 
-func TestIntegrationSelfHostedHasNoEmailRoutes(t *testing.T) {
+func TestIntegrationAccountSelfHostedHasNoEmailRoutes(t *testing.T) {
 	s := newSelfHosted(t, "")
 	for _, path := range []string{"/users/recover/start", "/users/recover/finish", "/users/register", "/users/erase/request"} {
 		expect(t, s.do(http.MethodPost, path, "", map[string]any{}), http.StatusNotFound)
 	}
 }
 
-func TestIntegrationCloudHasNoPairing(t *testing.T) {
+func TestIntegrationPairNotServedInCloud(t *testing.T) {
 	s := newStack(t, 0)
 	expect(t, s.do(http.MethodPost, "/pair/hello", "", map[string]any{"lookup": "x", "app_nonce": randomBytes(t, 32)}), http.StatusNotFound)
 	expect(t, s.do(http.MethodPost, "/pair/finish", "", map[string]any{}), http.StatusNotFound)

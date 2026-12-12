@@ -164,7 +164,7 @@ func TestIntegrationDeviceFieldsLimitedTo64Characters(t *testing.T) {
 	expect(t, s.do(http.MethodPost, "/users/register", "", reg), http.StatusBadRequest)
 }
 
-func TestIntegrationLastSeenRefreshedAtMostEveryFiveMinutes(t *testing.T) {
+func TestIntegrationDeviceLastSeenRefreshedAtMostEveryFiveMinutes(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("seen@test.local")
 	id := s.sessions(a.token)[0].SessionID
@@ -183,7 +183,7 @@ func TestIntegrationLastSeenRefreshedAtMostEveryFiveMinutes(t *testing.T) {
 	}
 }
 
-func TestIntegrationSignOutOneDevice(t *testing.T) {
+func TestIntegrationDeviceSignOutOne(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("one@test.local")
 	phone := s.loginOn(a, "Phone", "ios")
@@ -215,7 +215,7 @@ func TestIntegrationSignOutOneDevice(t *testing.T) {
 	expect(t, s.do(http.MethodGet, "/users/me", a.token, nil), http.StatusUnauthorized)
 }
 
-func TestIntegrationURNSessionIDAccepted(t *testing.T) {
+func TestIntegrationDeviceURNSessionIDAccepted(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("urn@test.local")
 	other := s.loginOn(a, "Other", "ios")
@@ -230,7 +230,7 @@ func TestIntegrationURNSessionIDAccepted(t *testing.T) {
 	expect(t, s.do(http.MethodGet, "/users/me", other, nil), http.StatusUnauthorized)
 }
 
-func TestIntegrationSignInPrunesExpiredAndStalestSessions(t *testing.T) {
+func TestIntegrationDeviceSignInPrunesExpiredAndStalestSessions(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("cap@test.local")
 	_, err := s.db.Exec(`
@@ -264,7 +264,7 @@ func TestIntegrationSignInPrunesExpiredAndStalestSessions(t *testing.T) {
 	expect(t, s.do(http.MethodGet, "/users/me", a.token, nil), http.StatusOK)
 }
 
-func TestIntegrationSignInNeverPrunesItsOwnSession(t *testing.T) {
+func TestIntegrationDeviceSignInNeverPrunesItsOwnSession(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("self@test.local")
 	_, err := s.db.Exec(`
@@ -281,7 +281,7 @@ func TestIntegrationSignInNeverPrunesItsOwnSession(t *testing.T) {
 	expect(t, s.do(http.MethodGet, "/users/me", token, nil), http.StatusOK)
 }
 
-func TestIntegrationSessionWithoutExpiryStaysValid(t *testing.T) {
+func TestIntegrationDeviceSessionWithoutExpiryStaysValid(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("forever@test.local")
 	if _, err := s.db.Exec(`UPDATE user_sessions SET expires_at = NULL WHERE user_id = $1`, a.userID); err != nil {
@@ -295,7 +295,7 @@ func TestIntegrationSessionWithoutExpiryStaysValid(t *testing.T) {
 	}
 }
 
-func TestIntegrationSelfHostedSessionNeverExpires(t *testing.T) {
+func TestIntegrationDeviceSelfHostedSessionNeverExpires(t *testing.T) {
 	s := newStackMode(t, 0, handlers.ModeSelfHosted)
 	a := s.register("solo@test.local")
 	var expires sql.NullTime
@@ -307,7 +307,7 @@ func TestIntegrationSelfHostedSessionNeverExpires(t *testing.T) {
 	}
 }
 
-func TestIntegrationPairingSchema(t *testing.T) {
+func TestIntegrationPairSchema(t *testing.T) {
 	s := newStackMode(t, 0, handlers.ModeSelfHosted)
 	a := s.register("solo@test.local")
 	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, a.userID); err != nil {

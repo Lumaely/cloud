@@ -23,7 +23,7 @@ func (s *stack) pairAnother(a *account, label string) paired {
 	return paired{decode[models.PairFinishResponse](s.t, w), a.authKey}
 }
 
-func TestIntegrationDevicesListAndRevoke(t *testing.T) {
+func TestIntegrationDeviceListAndRevoke(t *testing.T) {
 	s := newSelfHosted(t, strings.Repeat("ab", 32))
 	ctx := context.Background()
 	a, first := s.pairFirst()
