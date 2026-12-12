@@ -229,10 +229,10 @@ On a 409 the app merges the two copies field by field, using the `updated_at` in
 
 | Route | Body | Result |
 |---|---|---|
-| `POST /pair/hello` | `{lookup, app_nonce}` | 200 `{server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?}`. 401 unknown, expired or burnt code. |
+| `POST /pair/hello` | `{lookup, app_nonce}` | 200 `{server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?, wrapped_key_recovery?}`. 401 unknown, expired or burnt code. |
 | `POST /pair/finish` | `{lookup, app_nonce, server_nonce, client_proof, device?}` + account fields below | 200 `{token, device_secret, user, keys}`. 401 `Invalid or expired code` (wrong proof counts one attempt), 401 `Invalid password or recovery key` (counts one attempt), 400 missing fields (counts none). |
 | `POST /users/login/params` | `{label}` | `{kdf_salt, kdf_params}`. Unknown labels get a stable fake salt. |
-| `POST /users/login` | `{label, device_secret, auth_key, device?}` | 200 `{token, user, keys}`: a new token on that device's session, the old one stops working. 401 for an unknown label, a revoked device or a wrong key. 10 per minute per label, on top of the per-IP limit. |
+| `POST /users/login` | `{label, device_secret, auth_key, device?}` | 200 `{token, user, keys}`: a new token on that device's session, the old one stops working. 401 for an unknown label, a revoked device or a wrong key. 10 per minute per label and device secret, on top of the per-IP limit. |
 
 `/users/register`, `/users/recover/*` and `/users/erase/*` are not served. The CLI `lumaely pair` issues the code; the app gets it from the QR link or typed.
 
@@ -246,7 +246,7 @@ sequenceDiagram
   participant S as Server
   Note over A: norm = uppercase(code) without "-"<br/>lookup = hex(HKDF(norm, "lumaely-pair-lookup"))<br/>proof_key = HKDF(norm, "lumaely-pair-proof")
   A->>S: POST /pair/hello {lookup, app_nonce}
-  S-->>A: {server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?}
+  S-->>A: {server_nonce, server_proof, label, has_keys, kdf_salt?, kdf_params?, wrapped_key_recovery?}
   Note over A: check server_proof, constant time; stop on mismatch
   A->>S: POST /pair/finish {lookup, app_nonce, server_nonce, client_proof, device, account fields}
   S-->>A: {token, device_secret, user, keys}
@@ -271,6 +271,6 @@ Account fields at `/pair/finish`:
 |---|---|---|
 | false (first device) | `auth_key, recovery_auth_key, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery` | creates the account under `label` |
 | true | `auth_key` of the diary password | checked like login |
-| true, password forgotten | `recovery_auth_key`, then the new `auth_key, kdf_salt, kdf_params, wrapped_key_password` | replaces the password keys and signs out every other device (sessions and device secrets) |
+| true, password forgotten | `recovery_auth_key`, and the new `auth_key, kdf_salt, kdf_params`, plus `wrapped_key_password`: the diary key opened from hello's `wrapped_key_recovery` with the recovery key, re-sealed under the new password | replaces the password keys and signs out every other device (sessions and device secrets) |
 
 No session or secret is issued before the proof and, for an account with keys, the key check pass. `device_secret` is 32 random bytes returned once; the server keeps only its SHA-256. The app stores it with `label` for `/users/login`.

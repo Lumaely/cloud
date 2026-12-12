@@ -218,8 +218,8 @@ func (h *Handler) PairHello(c *gin.Context) {
 		ServerProof: PairProof(code.proofKey, PairRoleServer, h.fingerprint(), req.AppNonce, serverNonce),
 		Label:       code.label,
 	}
-	err = h.DB.QueryRowContext(ctx, `SELECT kdf_salt, kdf_params FROM users WHERE label = $1`, code.label).
-		Scan(&resp.KDFSalt, &resp.KDFParams)
+	err = h.DB.QueryRowContext(ctx, `SELECT kdf_salt, kdf_params, wrapped_key_recovery FROM users WHERE label = $1`, code.label).
+		Scan(&resp.KDFSalt, &resp.KDFParams, &resp.WrappedKeyRecovery)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
@@ -429,7 +429,8 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
-	if !h.labelLimit.Allow(req.Label) {
+	// Keyed by device secret too: guessing the password needs a real secret, and strangers can't lock a label out.
+	if !h.labelLimit.Allow(req.Label + "|" + hashDeviceSecret(req.DeviceSecret)) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many requests, try again later"})
 		return
 	}

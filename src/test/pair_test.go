@@ -245,6 +245,9 @@ func TestIntegrationPairWithRecoveryKey(t *testing.T) {
 	code, _ := s.issue("user0", false)
 	d := s.device(code, "")
 	expect(t, d.sayHello(), http.StatusOK)
+	if len(d.hello.WrappedKeyRecovery) == 0 {
+		t.Error("hello has no wrapped_key_recovery for an account with keys")
+	}
 
 	newKey := randomBytes(t, 32)
 	reset := map[string]any{
@@ -367,6 +370,18 @@ func TestIntegrationPairNewUserSkipsPendingLabels(t *testing.T) {
 	if _, label := s.issue("", true); label != "user1" {
 		t.Errorf("--new-user after pending user0 = %q", label)
 	}
+}
+
+func TestIntegrationPairNewUserReissueReusesLabel(t *testing.T) {
+	s := newSelfHosted(t, "")
+	old, label := s.issue("", true)
+	if err := s.h.CancelPairCode(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if _, again := s.issue("", true); again != label {
+		t.Errorf("reissued label = %q, want %q", again, label)
+	}
+	expect(t, s.device(old, "").sayHello(), http.StatusUnauthorized)
 }
 
 func TestIntegrationPairNewUserConcurrent(t *testing.T) {
@@ -502,15 +517,17 @@ func TestIntegrationSelfHostedRelogin(t *testing.T) {
 	expect(t, s.relogin("user0", first.DeviceSecret, a.authKey), http.StatusUnauthorized)
 }
 
-func TestIntegrationSelfHostedLoginRateLimitedPerLabel(t *testing.T) {
+func TestIntegrationSelfHostedLoginRateLimitedPerDevice(t *testing.T) {
 	s := newSelfHosted(t, "")
+	secret := randomBytes(t, 32)
 	for i := range 10 {
-		// Distinct IPs: only the label limit applies.
-		w := s.doFrom("10.0.0."+strconv.Itoa(i+1), http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)})
+		// Distinct IPs: only the label and device limit applies.
+		w := s.doFrom("10.0.0."+strconv.Itoa(i+1), http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": secret, "auth_key": randomBytes(t, 32)})
 		expect(t, w, http.StatusUnauthorized)
 	}
-	expect(t, s.doFrom("10.0.1.1", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)}), http.StatusTooManyRequests)
-	expect(t, s.doFrom("10.0.1.2", http.MethodPost, "/users/login", map[string]any{"label": "user1", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)}), http.StatusUnauthorized)
+	expect(t, s.doFrom("10.0.1.1", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": secret, "auth_key": randomBytes(t, 32)}), http.StatusTooManyRequests)
+	// Another device secret is not locked out by those failures.
+	expect(t, s.doFrom("10.0.1.2", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)}), http.StatusUnauthorized)
 }
 
 func TestIntegrationSelfHostedSessionsUncapped(t *testing.T) {

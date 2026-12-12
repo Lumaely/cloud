@@ -69,7 +69,11 @@ domain)
 	case "${1:-}" in
 	"") die "give your address, e.g. lumaely domain https://diary.example.org, or --off" ;;
 	--off) set_env PUBLIC_URL "" ;;
-	https://*) set_env PUBLIC_URL "$1" ;;
+	https://*)
+		set_env PUBLIC_URL "$1"
+		# A proxy on this host reaches the container through Docker's network: trust it, or every device shares one rate limit.
+		grep -q '^TRUSTED_PROXIES=.' .env || set_env TRUSTED_PROXIES 172.16.0.0/12
+		;;
 	*) die "the address must start with https://" ;;
 	esac
 	compose up -d
