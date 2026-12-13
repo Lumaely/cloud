@@ -130,7 +130,7 @@ func pairCommand(args []string, version string, out io.Writer) error {
 	defer stop()
 	if err := p.issue(ctx); err != nil {
 		if errors.Is(err, handlers.ErrUnknownLabel) {
-			return fmt.Errorf("no account %s; `lumaely devices` lists accounts, `lumaely pair --new-user` adds one", opts.User)
+			return fmt.Errorf("no account %s; `lumaely devices` shows the accounts that have a paired device, `lumaely pair --new-user` adds one", opts.User)
 		}
 		return err
 	}
