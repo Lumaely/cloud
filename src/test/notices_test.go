@@ -27,15 +27,18 @@ func (s *stack) noNotice() {
 	}
 }
 
+// passwordBody moves a.authKey to the new key, so the next change starts from it.
 func (s *stack) passwordBody(a *account, extra map[string]any) map[string]any {
+	newKey := randomBytes(s.t, 32)
 	body := map[string]any{
-		"current_auth_key": a.authKey, "auth_key": a.authKey,
+		"current_auth_key": a.authKey, "auth_key": newKey,
 		"kdf_salt": randomBytes(s.t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
 		"wrapped_key_password": []byte("rewrapped"),
 	}
 	for k, v := range extra {
 		body[k] = v
 	}
+	a.authKey = newKey
 	return body
 }
 

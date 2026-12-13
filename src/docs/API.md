@@ -57,7 +57,7 @@ Returned by register, login, recovery and `GET /users/me/keys`.
 | `POST /users/recover/finish` | `{recovery_token, auth_key, kdf_salt, kdf_params, wrapped_key_password, device?}` | 200 `{token, user, keys}`. Signs out every other device. |
 | `GET /users/me` | | `{user_id, email, created_at, diary_epoch}` |
 | `GET /users/me/keys` | | key bundle |
-| `PUT /users/me/password` | `{current_auth_key, auth_key, kdf_salt, kdf_params, wrapped_key_password, recovery?, sign_out_other_devices}` | 204, 401 wrong current key. `recovery` = `{recovery_auth_key, wrapped_key_recovery}` replaces the recovery key. |
+| `PUT /users/me/password` | `{current_auth_key, auth_key, kdf_salt, kdf_params, wrapped_key_password, recovery?, sign_out_other_devices}` | 204, 401 wrong current key, 400 when `auth_key` equals `current_auth_key`. `recovery` = `{recovery_auth_key, wrapped_key_recovery}` replaces the recovery key. |
 | `GET /users/me/sessions` | | 200 list of the account's live sessions, see [Devices](#devices). |
 | `DELETE /users/me/sessions` | | 204. Signs out every device, this one included. |
 | `DELETE /users/me/sessions/{session_id}` | | 204. Signs out that device, this one allowed. 404 unknown or another account's session, 400 malformed id. |

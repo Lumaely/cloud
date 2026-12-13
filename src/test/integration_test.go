@@ -380,6 +380,28 @@ func TestIntegrationAccountChangePassword(t *testing.T) {
 	expect(t, s.do(http.MethodPost, "/users/recover/start", "", map[string]any{"email": a.email, "recovery_auth_key": newRecovery}), http.StatusOK)
 }
 
+func TestIntegrationAccountChangePasswordToSameKey(t *testing.T) {
+	s := newStack(t, 0)
+	a := s.register("same@test.local")
+	other := decode[models.AuthResponse](t, s.login(a.email, a.authKey)).Token
+	body := map[string]any{
+		"current_auth_key": a.authKey, "auth_key": a.authKey,
+		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
+		"wrapped_key_password":   []byte("same-wrap"),
+		"sign_out_other_devices": true,
+	}
+	before := decode[models.KeyBundle](t, s.do(http.MethodGet, "/users/me/keys", a.token, nil))
+
+	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusBadRequest)
+
+	after := decode[models.KeyBundle](t, s.do(http.MethodGet, "/users/me/keys", a.token, nil))
+	if !bytes.Equal(before.KDFSalt, after.KDFSalt) || !bytes.Equal(before.WrappedKeyPassword, after.WrappedKeyPassword) {
+		t.Fatalf("keys changed: before %+v, after %+v", before, after)
+	}
+	expect(t, s.do(http.MethodGet, "/users/me", other, nil), http.StatusOK)
+	expect(t, s.login(a.email, a.authKey), http.StatusOK)
+}
+
 func TestIntegrationAccountSignOutAllDevices(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("out@test.local")
