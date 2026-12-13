@@ -17,26 +17,197 @@ Usage: lumaely <command>
   devices [options]      List paired devices, or `--revoke ID` to sign one out.
   domain URL | --off     Use your domain (domain mode), or go back to home-network only.
   update                 Download the latest server and restart.
-  logs                   Follow the server's log (Ctrl+C to leave).
+  backup [FILE]          Stop, save all data to FILE (default lumaely-backup-DATE-TIME.tar.gz
+                         in the current folder), then restart it if it was running.
+  restore FILE           Replace all data with a backup. Put its .env in place first.
+  logs [--snapshot]      Print the latest log lines and exit (default).
+  logs --real-time       Follow the log live (also -f; Ctrl+C to leave).
+  ports [--fix]          Show whether the server's ports are free; --fix moves Lumaely
+                         to free ports (writes compose.override.yml, saving the old one
+                         as compose.override.yml.bak-DATE-TIME) and starts it.
   version                Print the server version.
 
 Files live in ~/lumaely (set LUMAELY_HOME to change).
 EOF
 }
 
+here=$PWD
 [ -f "$LUMAELY_HOME/compose.yml" ] || die "no server in $LUMAELY_HOME. Run the installer first."
 cd "$LUMAELY_HOME"
 
-if docker compose version >/dev/null 2>&1; then
-	compose() { docker compose "$@"; }
-elif command -v docker-compose >/dev/null 2>&1; then
-	compose() { docker-compose "$@"; }
-else
-	die "Docker Compose not found. Install Docker first: https://docs.docker.com/get-docker/"
-fi
+# compose.yml needs v2 >= 2.24.4: top-level name, !override in overrides.
+need_compose="needs Docker Compose 2.24.4 or newer: https://docs.docker.com/compose/install/"
+compose_version=$(docker compose version --short 2>/dev/null) || die "$need_compose"
+printf '%s\n' "${compose_version#v}" | awk -F. '{ exit !($1 > 2 || ($1 == 2 && ($2 > 24 || ($2 == 24 && $3 + 0 >= 4)))) }' ||
+	die "Docker Compose ${compose_version#v} is too old; $need_compose"
+compose() { docker compose "$@"; }
 
 running() { [ -n "$(compose ps -q --filter status=running lumaely 2>/dev/null)" ]; }
 need_running() { running || die "the server is not running. Run: lumaely start"; }
+
+guide="https://lumaely.github.io/cloud"
+
+# Up = local mode logged "serving HTTPS", or domain mode ran 5 s without a restart; 30 s at most.
+started() {
+	id=$(compose ps -q lumaely 2>/dev/null)
+	[ -n "$id" ] || return 1
+	base=$(docker inspect -f '{{.RestartCount}}' "$id") || return 1
+	since=$(docker inspect -f '{{.State.StartedAt}}' "$id")
+	i=0
+	while [ "$i" -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+		[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$id" 2>/dev/null)" = "running $base" ] || return 1
+		if grep -q '^PUBLIC_URL=.' .env; then
+			[ "$i" -lt 5 ] || return 0
+		elif docker logs --since "$since" "$id" 2>&1 | grep -q 'serving HTTPS'; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+# nc sees any program; without it, only other containers (the usual clash on Docker Desktop).
+port_busy() {
+	if command -v nc >/dev/null 2>&1; then
+		nc -z 127.0.0.1 "$1" >/dev/null 2>&1
+	else
+		docker ps --format '{{.Ports}}' | tr ',' '\n' | grep -q ":$1->"
+	fi
+}
+
+free_port() {
+	for p in "$@"; do
+		port_busy "$p" || { echo "$p"; return; }
+	done
+	echo "$1"
+}
+
+# Safe for sh as is, else single-quoted (any character included).
+shell_quote() {
+	case $1 in
+	"" | *[!A-Za-z0-9_./,:@%+=-]*)
+		sq=$(printf '\047')
+		q=$(printf '%s' "$1" | sed "s/$sq/$sq\\\\$sq$sq/g")
+		printf '%s%s%s' "$sq" "$q" "$sq"
+		;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+# A TTY carries Ctrl+C into the container, so keep one whenever stdin is a terminal.
+# Compose drops the TTY when stdout is not a terminal: for pair (long-running) use docker exec -t and the plain screen.
+in_server() {
+	if [ ! -t 0 ]; then
+		compose exec -T lumaely lumaely "$@"
+	elif [ "$1" = pair ] && [ ! -t 1 ]; then
+		shift
+		docker exec -it "$(compose ps -q lumaely)" lumaely pair --plain "$@"
+	else
+		compose exec lumaely lumaely "$@"
+	fi
+}
+
+self_cmd() {
+	# Full path until lumaely is on PATH (right after install).
+	# During install, match the full path on the installer's last line.
+	if [ -z "${LUMAELY_INSTALLING:-}" ] && [ "$(command -v lumaely)" = "$0" ]; then echo lumaely; else shell_quote "$0"; fi
+}
+
+# Docker names only the first taken port: test every published one.
+# Sets bindings, busy (taken host ports), override (a compose.override.yml freeing them), proxy (new 8080 host port).
+plan_ports() {
+	# "target published host_ip" per port of the lumaely service, from the resolved config (no container touched).
+	config=$(compose config lumaely) || return 1
+	bindings=$(printf '%s\n' "$config" | awk '
+		/^  lumaely:/ { svc = 1; next }
+		/^  [^ ]/ { svc = 0 }
+		svc && /^    ports:/ { p = 1; next }
+		p && /^    [^ ]/ { p = 0 }
+		p && /^      - / { if (t != "") print t, h, ip; t = h = ip = "" }
+		p && /host_ip:/ { ip = $2 }
+		p && /target:/ { t = $2 }
+		p && /published:/ { h = $2 }
+		END { if (t != "") print t, h, ip }' | tr -d '\042')
+	busy="" lines="" https="" https_moved="" proxy=""
+	while read -r target host ip; do
+		[ -n "$target" ] || continue
+		if [ "$target" = 8080 ]; then
+			if port_busy "$host"; then
+				busy="$busy $host"
+				host=$(free_port 18080 28080 38080 48080)
+				proxy=$host
+			fi
+			case $ip in *:*) ip="[$ip]" ;; esac
+			lines="$lines      - \"${ip:+$ip:}$host:8080\"\n"
+		else
+			if port_busy "$host"; then
+				busy="$busy $host"
+				host=$(free_port 9443 10443 11443 12443)
+				https_moved=$host
+			fi
+			https=$host
+			lines="$lines      - \"$host:$host\"\n"
+		fi
+	done <<EOF_BINDINGS
+$bindings
+EOF_BINDINGS
+	override=$(printf 'services:\n  lumaely:\n    ports: !override\n%b' "$lines"
+		[ -z "$https" ] || printf '    environment:\n      HTTPS_PORT: "%s"\n' "$https")
+}
+
+proxy_hint() {
+	[ -z "$proxy" ] || ! grep -q '^PUBLIC_URL=.' .env || echo "Domain mode: point your proxy to 127.0.0.1:$proxy."
+}
+
+explain_ports() {
+	plan_ports || return 1
+	[ -n "$busy" ] || return 1
+	{
+		printf '\nlumaely: busy port(s):%s. Another program uses them.\n' "$busy"
+		echo "Fix: run this command. It moves Lumaely to free ports and starts it:"
+		echo
+		echo "$(self_cmd) ports --fix"
+		echo
+		echo "Or do it by hand: copy and run these lines (they replace compose.override.yml):"
+		echo
+		printf "cat > %s <<'EOF'\n%s\nEOF\n%s start\n\n" "$(shell_quote "$LUMAELY_HOME/compose.override.yml")" "$override" "$(self_cmd)"
+		proxy_hint
+		echo "More: $guide/#port-in-use"
+	} >&2
+}
+
+start_server() {
+	# A container whose start failed (e.g. port taken) can keep a broken network; recreate it.
+	running || compose rm -fs lumaely >/dev/null 2>&1 || true
+	if ! compose up -d; then
+		explain_ports || true
+		compose rm -fs lumaely >/dev/null 2>&1 || true
+		die "the server did not start (error above). Port in use: $guide/#port-in-use, other errors: $guide/#trouble"
+	fi
+	started || die "the server did not start. See: lumaely logs (latest lines at the bottom) and $guide/#trouble"
+}
+
+# Volumes of this install, as docker run -v options; names come from the Compose project.
+volume_args() {
+	# Compose's order: COMPOSE_PROJECT_NAME from the environment, then from .env, then name: in compose.yml.
+	project=${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | tail -n 1)}
+	project=${project:-$(sed -n 's/^name: *//p' compose.yml | head -n 1)}
+	[ -n "$project" ] || die "no name: line in $LUMAELY_HOME/compose.yml. Run the installer again."
+	args=""
+	for v in postgres_data minio_data lumaely_data; do
+		docker volume inspect "${project}_$v" >/dev/null 2>&1 || die "volume ${project}_$v not found. Start the server once first."
+		args="$args -v ${project}_$v:/v/$v"
+	done
+	echo "$args"
+}
+
+absolute() {
+	case "$1" in
+	/*) echo "$1" ;;
+	*) echo "$here/$1" ;;
+	esac
+}
 
 set_env() {
 	umask 077
@@ -50,7 +221,7 @@ cmd="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
 start)
-	compose up -d
+	start_server
 	echo "Lumaely is running. Next: lumaely pair"
 	;;
 stop) compose stop ;;
@@ -59,11 +230,11 @@ status)
 	;;
 pair | devices)
 	need_running
-	compose exec lumaely lumaely "$cmd" "$@"
+	in_server "$cmd" "$@"
 	;;
 version)
 	need_running
-	compose exec lumaely lumaely version
+	in_server version
 	;;
 domain)
 	case "${1:-}" in
@@ -76,15 +247,125 @@ domain)
 		;;
 	*) die "the address must start with https://" ;;
 	esac
-	compose up -d
+	start_server
 	echo "Done. Pair your devices again: their saved address changed."
 	;;
 update)
-	compose pull
-	compose up -d
-	echo "Lumaely is up to date and running."
+	pulled=1
+	compose pull || pulled=""
+	start_server
+	if [ -n "$pulled" ]; then
+		echo "Lumaely is up to date and running."
+	else
+		echo "Lumaely is running (not updated: download failed)."
+	fi
 	;;
-logs) compose logs -f lumaely ;;
+backup)
+	[ $# -le 1 ] || die "usage: lumaely backup [FILE]"
+	file=$(absolute "${1:-lumaely-backup-$(date +%Y-%m-%d-%H%M).tar.gz}")
+	[ ! -e "$file" ] || die "$file already exists. Give another file name, or wait a minute for a new default one."
+	[ -d "$(dirname "$file")" ] || die "no folder $(dirname "$file")"
+	vols=$(volume_args)
+	was_running=""
+	if running; then was_running=1; fi
+	# Rootless Docker already maps container root to this user; chown would hand the file to a sub-UID.
+	owner="$(id -u):$(id -g)"
+	! docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless || owner=""
+	compose stop
+	# Private key and all data inside: readable by the user only.
+	# shellcheck disable=SC2086 # vols holds -v options without spaces
+	if ! docker run --rm $vols -v "$(dirname "$file"):/backup" -e NAME="$(basename "$file")" -e OWNER="$owner" alpine:3 \
+		sh -c 'umask 077 && tar czf "/backup/$NAME" -C /v . && { [ -z "$OWNER" ] || chown "$OWNER" "/backup/$NAME"; }'; then
+		rm -f "$file"
+		[ -z "$was_running" ] || start_server
+		die "backup failed (error above)"
+	fi
+	echo "Backup saved: $file"
+	echo "Keep it private, together with a copy of $LUMAELY_HOME/.env: the backup needs those passwords."
+	if [ -n "$was_running" ]; then
+		start_server
+		echo "Lumaely is running again."
+	fi
+	;;
+restore)
+	[ $# -eq 1 ] || die "usage: lumaely restore FILE"
+	file=$(absolute "$1")
+	[ -f "$file" ] || die "no file $file"
+	vols=$(volume_args)
+	docker run --rm -v "$(dirname "$file"):/backup:ro" -e NAME="$(basename "$file")" alpine:3 sh -c '
+		tar tzf "/backup/$NAME" >/tmp/list 2>/dev/null &&
+		for v in postgres_data minio_data lumaely_data; do grep -q "^\./$v/" /tmp/list || exit 1; done' ||
+		die "$file is not a readable Lumaely backup; nothing changed"
+	printf 'This erases all data of the server in %s and replaces it with %s.\n' "$LUMAELY_HOME" "$file"
+	printf 'Type yes to continue: '
+	read -r answer || answer=""
+	[ "$answer" = yes ] || die "nothing changed"
+	compose stop
+	# shellcheck disable=SC2086 # vols holds -v options without spaces
+	docker run --rm $vols -v "$(dirname "$file"):/backup:ro" -e NAME="$(basename "$file")" alpine:3 \
+		sh -c 'find /v -mindepth 2 -delete && tar xzf "/backup/$NAME" -C /v' ||
+		die "restore failed; the server stays stopped. Retry the restore, or ask for help with the error above."
+	start_server
+	echo "Restored and running. Check the server identity: lumaely logs | grep fingerprint"
+	;;
+logs)
+	if [ $# -gt 1 ]; then
+		printf 'lumaely: logs takes one option\n' >&2
+		usage >&2
+		exit 2
+	fi
+	case "${1:---snapshot}" in
+	--snapshot)
+		echo "Showing the latest log lines. To follow live, run: lumaely logs --real-time"
+		compose logs --tail 200 lumaely
+		;;
+	--real-time | -f) compose logs -f lumaely ;;
+	-h | --help) usage ;;
+	*)
+		printf 'lumaely: unknown option %s\n' "$1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+	;;
+ports)
+	if [ $# -gt 1 ]; then
+		printf 'lumaely: ports takes one option\n' >&2
+		usage >&2
+		exit 2
+	fi
+	case "${1:-}" in
+	"" | --fix) ;;
+	*)
+		printf 'lumaely: unknown option %s\n' "$1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+	running && { echo "Lumaely is running: its ports work."; exit 0; }
+	plan_ports || die "could not read the server's ports (error above)"
+	while read -r target host _; do
+		[ -n "$target" ] || continue
+		if port_busy "$host"; then echo "$host busy"; else echo "$host free"; fi
+	done <<EOF_BINDINGS
+$bindings
+EOF_BINDINGS
+	[ -n "$busy" ] || { echo "No busy port."; exit 0; }
+	[ "${1:-}" = --fix ] || { echo "Fix: $(self_cmd) ports --fix"; exit 0; }
+	if [ -f compose.override.yml ]; then
+		# A new name each time: an earlier backup may hold the user's own file.
+		bak=compose.override.yml.bak-$(date +%Y%m%d-%H%M%S)
+		cp compose.override.yml "$bak"
+		echo "Saved your previous compose.override.yml as $bak."
+	fi
+	printf '%s\n' "$override" > compose.override.yml
+	echo "Wrote $LUMAELY_HOME/compose.override.yml:"
+	echo "$override"
+	proxy_hint
+	start_server
+	[ -z "$https_moved" ] || echo "Devices on your network now connect to port $https_moved."
+	echo "Lumaely is running. Next: lumaely pair"
+	;;
 help | -h | --help) usage ;;
 *)
 	usage >&2
