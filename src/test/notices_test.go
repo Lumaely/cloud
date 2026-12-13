@@ -27,9 +27,9 @@ func (s *stack) noNotice() {
 	}
 }
 
-func (s *stack) passwordBody(a *account, extra map[string]any) map[string]any {
+func (s *stack) passwordBody(a *account, newKey []byte, extra map[string]any) map[string]any {
 	body := map[string]any{
-		"current_auth_key": a.authKey, "auth_key": a.authKey,
+		"current_auth_key": a.authKey, "auth_key": newKey,
 		"kdf_salt": randomBytes(s.t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
 		"wrapped_key_password": []byte("rewrapped"),
 	}
@@ -37,6 +37,14 @@ func (s *stack) passwordBody(a *account, extra map[string]any) map[string]any {
 		body[k] = v
 	}
 	return body
+}
+
+// changePassword expects 204, then moves a.authKey to the new key.
+func (s *stack) changePassword(a *account, extra map[string]any) {
+	s.t.Helper()
+	newKey := randomBytes(s.t, 32)
+	expect(s.t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, newKey, extra)), http.StatusNoContent)
+	a.authKey = newKey
 }
 
 func TestIntegrationNoticeSignIn(t *testing.T) {
@@ -63,23 +71,23 @@ func TestIntegrationNoticePasswordChange(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("alice@test.local")
 
-	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, nil)), http.StatusNoContent)
+	s.changePassword(a, nil)
 	body := s.onlyNotice("Your Lumaely password was changed")
 	if strings.Contains(body, "signed out") && !strings.Contains(body, "not signed out") {
 		t.Errorf("claims sign-out: %s", body)
 	}
 
-	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, map[string]any{"sign_out_other_devices": true})), http.StatusNoContent)
+	s.changePassword(a, map[string]any{"sign_out_other_devices": true})
 	body = s.onlyNotice("Your Lumaely password was changed")
 	if !strings.Contains(body, "signed out") || strings.Contains(body, "not signed out") {
 		t.Errorf("no sign-out mention: %s", body)
 	}
 
 	rec := map[string]any{"recovery_auth_key": randomBytes(t, 32), "wrapped_key_recovery": []byte("new-recovery")}
-	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, map[string]any{"recovery": rec})), http.StatusNoContent)
+	s.changePassword(a, map[string]any{"recovery": rec})
 	s.onlyNotice("Your Lumaely recovery key was replaced")
 
-	wrong := s.passwordBody(a, nil)
+	wrong := s.passwordBody(a, randomBytes(t, 32), nil)
 	wrong["current_auth_key"] = randomBytes(t, 32)
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, wrong), http.StatusUnauthorized)
 	s.noNotice()
@@ -133,7 +141,7 @@ func TestIntegrationNoticeFailSoftAndSelfHosted(t *testing.T) {
 	a := s.register("alice@test.local")
 	s.mailer.setFail(true)
 	expect(t, s.login(a.email, a.authKey), http.StatusOK)
-	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, nil)), http.StatusNoContent)
+	s.changePassword(a, nil)
 	expect(t, s.do(http.MethodDelete, "/users/me/diary", a.token, nil), http.StatusNoContent)
 	expect(t, s.do(http.MethodDelete, "/users/me/sessions", a.token, nil), http.StatusNoContent)
 	s.h.WaitNotices()

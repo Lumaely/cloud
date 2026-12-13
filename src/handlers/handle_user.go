@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"cloud/src/models"
 	"cloud/src/services"
 	"context"
@@ -477,6 +478,11 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	}
 	if !h.Auth.CheckPassword(encodeKey(req.CurrentAuthKey), currentHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Current password is wrong"})
+		return
+	}
+	// Catches only a client that reuses the salt; the app compares the passwords themselves.
+	if bytes.Equal(req.AuthKey, req.CurrentAuthKey) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "New password must differ from the current one"})
 		return
 	}
 	authHash, err := h.hashKey(req.AuthKey)

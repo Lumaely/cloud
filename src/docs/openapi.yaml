@@ -388,7 +388,11 @@ paths:
                     sign_out_other_devices: { type: boolean }
       responses:
         "204": { description: Changed. }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          description: Invalid request, or auth_key equals current_auth_key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Error" }
 
   /users/me/sessions:
