@@ -392,6 +392,10 @@ func TestIntegrationAccountChangePasswordToSameKey(t *testing.T) {
 	}
 	before := decode[models.KeyBundle](t, s.do(http.MethodGet, "/users/me/keys", a.token, nil))
 
+	wrong := randomBytes(t, 32)
+	body["current_auth_key"], body["auth_key"] = wrong, wrong
+	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusUnauthorized)
+	body["current_auth_key"], body["auth_key"] = a.authKey, a.authKey
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusBadRequest)
 
 	after := decode[models.KeyBundle](t, s.do(http.MethodGet, "/users/me/keys", a.token, nil))
