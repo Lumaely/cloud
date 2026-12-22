@@ -171,6 +171,12 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION` | empty, empty, `fr-par` | Scaleway credentials; required when `MAIL_DRIVER=scaleway`. |
 | `TRUSTED_PROXIES` | none | Proxy IPs/CIDRs, so rate limits see client IPs. |
 
+### Argon2id settings
+
+`/users/login/params` gives unknown accounts fake settings, `defaultKDFParams` in `src/handlers/handle_login.go`. They must equal the app's Argon2id settings (`m`, `t`, `p`), with the keys in the order Postgres returns them (`m`, `p`, `t`, `alg`). Otherwise the answer reveals which accounts exist.
+
+When the app changes its settings, change `defaultKDFParams` too. Existing accounts keep their old settings until their next password change, so they stay recognizable until then.
+
 ### Email content
 
 Every email's sender (`from`), subject and body live in `src/services/emails.yaml`, compiled into the binary. Edit them there, never in handlers. The server checks the file at startup and refuses to start when it is invalid. A change needs a rebuild.
