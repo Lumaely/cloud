@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	defaultKDFParams = `{"alg":"argon2id","m":65536,"t":3,"p":1}`
+	// Keys in jsonb order, as Postgres returns real ones: another order would reveal unknown accounts.
+	defaultKDFParams = `{"m":65536,"p":1,"t":3,"alg":"argon2id"}`
 	errInvalidLogin  = "Invalid email or password"
 	errInvalidLabel  = "Invalid label, device or password"
 )

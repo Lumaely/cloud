@@ -51,6 +51,20 @@ func TestIntegrationAccountRegisterAndLogin(t *testing.T) {
 	expect(t, s.do(http.MethodPost, "/users/register", "", bad), http.StatusBadRequest)
 }
 
+func TestIntegrationAccountLoginParamsHideUnknownEmail(t *testing.T) {
+	s := newStack(t, 0)
+	a := s.register("known@test.local")
+	params := func(email string) string {
+		w := s.do(http.MethodPost, "/users/login/params", "", map[string]string{"email": email})
+		expect(t, w, http.StatusOK)
+		return regexp.MustCompile(`"kdf_salt":"[^"]+"`).ReplaceAllString(w.Body.String(), "")
+	}
+
+	if known, unknown := params(a.email), params("ghost@test.local"); known != unknown {
+		t.Errorf("known account answers %s, unknown %s", known, unknown)
+	}
+}
+
 func TestIntegrationAccountRecovery(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("rec@test.local")
