@@ -236,18 +236,6 @@ func (h *Handler) respondAttachment(c *gin.Context, userID, id string) {
 	c.JSON(http.StatusCreated, a)
 }
 
-func (h *Handler) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := h.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func (h *Handler) ListAttachments(c *gin.Context) {
 	rows, err := h.DB.QueryContext(c.Request.Context(), `
 		SELECT attachment_id, size_bytes, preview_size_bytes, created_at FROM attachments

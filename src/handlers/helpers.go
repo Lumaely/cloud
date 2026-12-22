@@ -37,6 +37,18 @@ func nextSeq(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
 	return seq, err
 }
 
+func (h *Handler) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // canonicalUUID accepts every form uuid.Parse does (urn:uuid:, braces) and returns the one Postgres reads.
 func canonicalUUID(s string) (string, bool) {
 	u, err := uuid.Parse(s)

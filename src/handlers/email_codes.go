@@ -4,11 +4,14 @@ import (
 	"cloud/src/services"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"time"
 
@@ -16,14 +19,24 @@ import (
 )
 
 const (
-	codeSignup     = "signup"
-	codeErase      = "erase"
-	codeResendWait = 60 * time.Second
-	codeDailyCap   = 10
-	codeCapWindow  = 24 * time.Hour
+	maxCodeAttempts = 5
+	codeSignup      = "signup"
+	codeErase       = "erase"
+	codeResendWait  = 60 * time.Second
+	codeDailyCap    = 10
+	codeCapWindow   = 24 * time.Hour
 )
 
 var errCodeInvalid = errors.New("invalid or expired code")
+
+func randomDigits(n int) (string, error) {
+	max := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	v, err := rand.Int(rand.Reader, max)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", n, v), nil
+}
 
 // issueCode emails a fresh code for (email, kind) unless one was sent within codeResendWait
 // or codeDailyCap codes were sent in the current codeCapWindow.
