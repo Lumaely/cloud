@@ -208,7 +208,7 @@ Needs Docker. One command sets up `~/lumaely` (compose file, `.env` with generat
 curl -fsSL https://raw.githubusercontent.com/Lumaely/cloud/main/deploy/self-hosted/install.sh | sh
 ```
 
-To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates `compose.yml` and the command, and keeps `.env`. Under `sudo`, files go to root's home: set `LUMAELY_HOME`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (folder of the `lumaely` command, created when missing; default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
+To read it first: download it with `curl -fsSLO …/install.sh`, read it, then `sh install.sh`. Running it again updates `compose.yml` and the command, and keeps `.env`. Under `sudo`, files go to root's home: set `LUMAELY_HOME`. Env overrides: `LUMAELY_HOME` (default `~/lumaely`), `LUMAELY_BIN` (folder of the `lumaely` command, created when missing, or the current folder with an error message when it cannot be written; default `/usr/local/bin` when writable, else `~/.local/bin`), `LUMAELY_SOURCE` (a local folder instead of GitHub).
 
 `.env` holds:
 
