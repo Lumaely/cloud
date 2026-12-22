@@ -83,64 +83,49 @@ func serve(version string) error {
 		return err
 	}
 
-	h := handlers.NewHandler(db, services.NewAuthService(db), storage, mailer, emails, handlers.Settings{
-		Version:         version,
-		Mode:            cfg.Mode,
-		StorageQuota:    cfg.StorageQuota,
-		ServerSecret:    serverSecret(cfg.ServerSecret),
-		CertFingerprint: certFingerprint,
-	})
-
-	router, err := NewRouter(h, cfg.TrustedProxies)
-	if err != nil {
-		return err
+	settings := handlers.Settings{
+		Version:      version,
+		Mode:         cfg.Mode,
+		StorageQuota: cfg.StorageQuota,
+		ServerSecret: serverSecret(cfg.ServerSecret),
 	}
 	addr, useTLS := cfg.listenAddr()
-	srv := &http.Server{Addr: addr, Handler: router}
+	srv := &http.Server{Addr: addr}
+	listen := srv.ListenAndServe
 	if useTLS {
 		cert, err := loadOrCreateCert(cfg.DataDir)
 		if err != nil {
 			return fmt.Errorf("local TLS certificate: %w", err)
 		}
-		setServedCert(&cert)
 		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, certFingerprint())
+		listen = func() error { return srv.ListenAndServeTLS("", "") }
+		settings.CertFingerprint = fingerprint(cert)
+		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, settings.CertFingerprint)
 	}
-	pruneCtx, stopPrune := context.WithCancel(context.Background())
-	pruned := make(chan struct{})
-	go func() {
-		defer close(pruned)
-		// Self-hosted serves no email routes, so it never stores email codes.
-		if cfg.Mode == handlers.ModeCloud {
-			handlers.PruneEmailCodesEvery(pruneCtx, db, pruneInterval)
-		}
-	}()
+
+	h := handlers.NewHandler(db, services.NewAuthService(db), storage, mailer, emails, settings)
+	if srv.Handler, err = NewRouter(h, cfg.TrustedProxies); err != nil {
+		return err
+	}
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
+	// Self-hosted serves no email routes, so it never stores email codes.
+	if cfg.Mode == handlers.ModeCloud {
+		go handlers.PruneEmailCodesEvery(sigCtx, db, pruneInterval)
+	}
 	served := make(chan error, 1)
-	go func() {
-		if useTLS {
-			served <- srv.ListenAndServeTLS("", "")
-		} else {
-			served <- srv.ListenAndServe()
-		}
-	}()
+	go func() { served <- listen() }()
 
 	select {
 	case err := <-served:
-		stopPrune()
-		<-pruned
 		return err
 	case <-sigCtx.Done():
 	}
 	log.Println("shutting down")
 	ctx, cancel = context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	stopPrune()
-	err = Shutdown(ctx, srv, h.WaitNotices)
-	<-pruned
-	return err
+	return Shutdown(ctx, srv, h.WaitNotices)
 }
 
 const (

@@ -213,7 +213,7 @@ func TestRunCommands(t *testing.T) {
 		t.Errorf("version: %v", err)
 	}
 	if err := Run([]string{"pair"}, "test"); err == nil {
-		t.Error("pair should report it is not available yet")
+		t.Error("pair accepted in cloud mode")
 	}
 	if err := Run([]string{"nope"}, "test"); err == nil {
 		t.Error("unknown command accepted")

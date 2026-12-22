@@ -8,5 +8,5 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 # docker-compose-dev.yml mounts the source on /app.
-# The main package is in src/; air rebuilds it on every change.
+# The main package is in src/; air rebuilds it when a .go file changes.
 ENTRYPOINT ["air", "--build.cmd", "go build -o ./tmp/main ./src", "--build.entrypoint", "./tmp/main"]

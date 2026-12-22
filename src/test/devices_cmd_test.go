@@ -16,7 +16,7 @@ import (
 func (s *stack) pairAnother(a *account, label string) paired {
 	s.t.Helper()
 	code, _ := s.issue(label, false)
-	d := s.device(code, s.h.Settings.CertFingerprint())
+	d := s.device(code, s.h.Settings.CertFingerprint)
 	expect(s.t, d.sayHello(), http.StatusOK)
 	w := d.finish(map[string]any{"auth_key": a.authKey, "device": map[string]string{"name": "Work laptop", "platform": "macos"}})
 	expect(s.t, w, http.StatusOK)
@@ -79,19 +79,19 @@ func TestIntegrationPairCodeStatus(t *testing.T) {
 	s := newSelfHosted(t, "")
 	ctx := context.Background()
 	code, _ := s.issue("", false)
-	if st, _, err := s.h.PairCodeStatus(ctx, code); err != nil || st != handlers.PairPending {
+	if st, _, err := handlers.PairCodeStatus(ctx, s.db, code); err != nil || st != handlers.PairPending {
 		t.Fatalf("fresh code: %v %v", st, err)
 	}
 	if _, err := s.db.Exec(`UPDATE pair_codes SET expires_at = NOW() - INTERVAL '1 second'`); err != nil {
 		t.Fatal(err)
 	}
-	if st, _, _ := s.h.PairCodeStatus(ctx, code); st != handlers.PairDead {
+	if st, _, _ := handlers.PairCodeStatus(ctx, s.db, code); st != handlers.PairDead {
 		t.Errorf("expired code: %v", st)
 	}
-	if err := s.h.CancelPairCode(ctx, code); err != nil || s.pairCount() != 0 {
+	if err := handlers.CancelPairCode(ctx, s.db, code); err != nil || s.pairCount() != 0 {
 		t.Fatalf("cancel: %v, %d left", err, s.pairCount())
 	}
-	if st, _, _ := s.h.PairCodeStatus(ctx, code); st != handlers.PairReplaced {
+	if st, _, _ := handlers.PairCodeStatus(ctx, s.db, code); st != handlers.PairReplaced {
 		t.Errorf("cancelled code: %v", st)
 	}
 }
@@ -102,10 +102,10 @@ func TestIntegrationPairCodeStatusTwoIssues(t *testing.T) {
 	codeA, label := s.issue("", false)
 	codeB, _ := s.issue("", false)
 
-	if st, _, _ := s.h.PairCodeStatus(ctx, codeA); st != handlers.PairReplaced {
+	if st, _, _ := handlers.PairCodeStatus(ctx, s.db, codeA); st != handlers.PairReplaced {
 		t.Errorf("A after B issued: %v", st)
 	}
-	if err := s.h.CancelPairCode(ctx, codeA); err != nil || s.pairCount() != 1 {
+	if err := handlers.CancelPairCode(ctx, s.db, codeA); err != nil || s.pairCount() != 1 {
 		t.Fatalf("A's cancel touched B: %v, %d left", err, s.pairCount())
 	}
 
@@ -114,17 +114,17 @@ func TestIntegrationPairCodeStatusTwoIssues(t *testing.T) {
 	expect(t, d.sayHello(), http.StatusOK)
 	expect(t, d.finish(bundle(a)), http.StatusOK)
 
-	if st, name, _ := s.h.PairCodeStatus(ctx, codeB); st != handlers.PairConsumed || name != "Pixel" {
+	if st, name, _ := handlers.PairCodeStatus(ctx, s.db, codeB); st != handlers.PairConsumed || name != "Pixel" {
 		t.Errorf("B after pairing: %v %q", st, name)
 	}
-	if st, _, _ := s.h.PairCodeStatus(ctx, codeA); st == handlers.PairConsumed {
+	if st, _, _ := handlers.PairCodeStatus(ctx, s.db, codeA); st == handlers.PairConsumed {
 		t.Error("A reports B's pairing as its own")
 	}
 	codeC, _ := s.issue(label, false)
-	if err := s.h.CancelPairCode(ctx, codeC); err != nil {
+	if err := handlers.CancelPairCode(ctx, s.db, codeC); err != nil {
 		t.Fatal(err)
 	}
-	if st, _, _ := s.h.PairCodeStatus(ctx, codeC); st != handlers.PairReplaced {
+	if st, _, _ := handlers.PairCodeStatus(ctx, s.db, codeC); st != handlers.PairReplaced {
 		t.Errorf("C cancelled: %v", st)
 	}
 }

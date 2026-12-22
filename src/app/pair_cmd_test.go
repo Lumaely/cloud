@@ -15,8 +15,6 @@ func TestParsePairArgs(t *testing.T) {
 		{nil, pairOptions{}, false},
 		{[]string{"--user", "user2"}, pairOptions{User: "user2"}, false},
 		{[]string{"--new-user", "--plain"}, pairOptions{NewUser: true, Plain: true}, false},
-		{[]string{"--help"}, pairOptions{Help: true}, false},
-		{[]string{"-h"}, pairOptions{Help: true}, false},
 		{[]string{"--user", "user1", "--new-user"}, pairOptions{}, true},
 		{[]string{"--bogus"}, pairOptions{}, true},
 		{[]string{"extra"}, pairOptions{}, true},
@@ -44,9 +42,12 @@ func TestParseDevicesArgs(t *testing.T) {
 }
 
 func TestPairHelpCoversEveryCase(t *testing.T) {
-	var out bytes.Buffer
+	var out, short bytes.Buffer
 	if err := run([]string{"pair", "--help"}, "dev", &out); err != nil {
 		t.Fatal(err)
+	}
+	if err := run([]string{"pair", "-h"}, "dev", &short); err != nil || short.String() != out.String() {
+		t.Errorf("-h differs from --help: %v\n%s", err, short.String())
 	}
 	for _, want := range []string{"first user", "another device", "a new user", "lumaely pair --user user1", "lumaely pair --new-user", "--plain", "q quit"} {
 		if !strings.Contains(strings.ToLower(out.String()), strings.ToLower(want)) {

@@ -53,13 +53,13 @@ type device struct {
 
 func newSelfHosted(t *testing.T, fingerprint string) *stack {
 	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	s.h.Settings.CertFingerprint = func() string { return fingerprint }
+	s.h.Settings.CertFingerprint = fingerprint
 	return s
 }
 
 func (s *stack) issue(label string, newUser bool) (string, string) {
 	s.t.Helper()
-	code, got, _, err := s.h.IssuePairCode(context.Background(), label, newUser)
+	code, got, _, err := handlers.IssuePairCode(context.Background(), s.db, label, newUser)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func (s *stack) pairFirst() (*account, paired) {
 	s.t.Helper()
 	a := &account{authKey: randomBytes(s.t, 32), recoveryKey: randomBytes(s.t, 32)}
 	code, _ := s.issue("", false)
-	d := s.device(code, s.h.Settings.CertFingerprint())
+	d := s.device(code, s.h.Settings.CertFingerprint)
 	expect(s.t, d.sayHello(), http.StatusOK)
 	w := d.finish(bundle(a))
 	expect(s.t, w, http.StatusOK)
@@ -168,7 +168,7 @@ func TestIntegrationPairFirstDevice(t *testing.T) {
 		t.Error("code stored in clear")
 	}
 
-	d := s.device(strings.ToLower(code), s.h.Settings.CertFingerprint())
+	d := s.device(strings.ToLower(code), s.h.Settings.CertFingerprint)
 	expect(t, d.sayHello(), http.StatusOK)
 	if !d.serverProven() || d.hello.Label != "user0" || d.hello.HasKeys || d.hello.KDFSalt != nil {
 		t.Fatalf("hello = %+v, proven %v", d.hello, d.serverProven())
@@ -339,11 +339,8 @@ func TestIntegrationPairExpiredAndReplacedCodes(t *testing.T) {
 
 func TestIntegrationPairTargets(t *testing.T) {
 	s := newSelfHosted(t, "")
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "user3", false); err != handlers.ErrUnknownLabel {
+	if _, _, _, err := handlers.IssuePairCode(context.Background(), s.db, "user3", false); err != handlers.ErrUnknownLabel {
 		t.Errorf("unknown --user err = %v", err)
-	}
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "user0", true); err == nil {
-		t.Error("--user with --new-user accepted")
 	}
 	if _, label := s.issue("", true); label != "user0" {
 		t.Errorf("first --new-user label = %q", label)
@@ -375,7 +372,7 @@ func TestIntegrationPairNewUserSkipsPendingLabels(t *testing.T) {
 func TestIntegrationPairNewUserReissueReusesLabel(t *testing.T) {
 	s := newSelfHosted(t, "")
 	old, label := s.issue("", true)
-	if err := s.h.CancelPairCode(context.Background(), old); err != nil {
+	if err := handlers.CancelPairCode(context.Background(), s.db, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, again := s.issue("", true); again != label {
@@ -395,7 +392,7 @@ func TestIntegrationPairNewUserConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, label, _, err := s.h.IssuePairCode(context.Background(), "", true)
+			_, label, _, err := handlers.IssuePairCode(context.Background(), s.db, "", true)
 			if err != nil {
 				t.Error(err)
 			}
@@ -560,7 +557,4 @@ func TestIntegrationPairNotServedInCloud(t *testing.T) {
 	s := newStack(t, 0)
 	expect(t, s.do(http.MethodPost, "/pair/hello", "", map[string]any{"lookup": "x", "app_nonce": randomBytes(t, 32)}), http.StatusNotFound)
 	expect(t, s.do(http.MethodPost, "/pair/finish", "", map[string]any{}), http.StatusNotFound)
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "", false); err != handlers.ErrNotSelfHosted {
-		t.Errorf("cloud IssuePairCode err = %v", err)
-	}
 }

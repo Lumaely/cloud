@@ -22,8 +22,8 @@ type Settings struct {
 	Mode         string
 	StorageQuota int64 // bytes; 0 = unlimited
 	ServerSecret []byte
-	// CertFingerprint is the served certificate's hex SHA-256, "" in domain mode; nil means "".
-	CertFingerprint func() string
+	// CertFingerprint is the served certificate's hex SHA-256, "" in domain mode.
+	CertFingerprint string
 }
 
 type Handler struct {

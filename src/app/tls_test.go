@@ -42,17 +42,8 @@ func TestCertFingerprintIsLeafSHA256(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setServedCert(&cert)
-	t.Cleanup(func() { setServedCert(nil) })
-
 	sum := sha256.Sum256(cert.Certificate[0])
-	if got := certFingerprint(); got != hex.EncodeToString(sum[:]) || got != certFingerprint() {
-		t.Errorf("certFingerprint() = %q", got)
-	}
-}
-
-func TestCertFingerprintEmptyWithoutLocalTLS(t *testing.T) {
-	if got := certFingerprint(); got != "" {
-		t.Errorf("certFingerprint() = %q, want empty", got)
+	if got := fingerprint(cert); got != hex.EncodeToString(sum[:]) {
+		t.Errorf("fingerprint() = %q", got)
 	}
 }

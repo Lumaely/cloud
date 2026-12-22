@@ -37,11 +37,7 @@ const (
 	errInvalidLabel   = "Invalid label, device or password"
 )
 
-var (
-	ErrNotSelfHosted   = errors.New("pairing exists only in self-hosted mode")
-	ErrUnknownLabel    = errors.New("no account with that label")
-	ErrConflictingPair = errors.New("--user and --new-user exclude each other")
-)
+var ErrUnknownLabel = errors.New("no account with that label")
 
 // normalizePairCode uppercases and drops dashes, so "abcd-efgh-jkmn" and "ABCDEFGHJKMN" derive the same keys.
 func normalizePairCode(code string) string {
@@ -85,26 +81,14 @@ func newPairCode() string {
 	return sb.String()
 }
 
-func (h *Handler) fingerprint() string {
-	if h.Settings.CertFingerprint == nil {
-		return ""
-	}
-	return h.Settings.CertFingerprint()
-}
-
 // pairIssueLock is an arbitrary advisory lock key owned by IssuePairCode.
 const pairIssueLock = 7_270_041
 
 // IssuePairCode makes a code for userLabel (default user0, created on finish) or, with newUser, the next free label.
 // It replaces any earlier code of that label.
-func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser bool) (code, label string, expires time.Time, err error) {
-	if h.Settings.Mode != ModeSelfHosted {
-		return "", "", time.Time{}, ErrNotSelfHosted
-	}
-	if newUser && userLabel != "" {
-		return "", "", time.Time{}, ErrConflictingPair
-	}
-	tx, err := h.DB.BeginTx(ctx, nil)
+// Callers check the self-hosted mode; newUser ignores userLabel.
+func IssuePairCode(ctx context.Context, db *sql.DB, userLabel string, newUser bool) (code, label string, expires time.Time, err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
@@ -115,8 +99,7 @@ func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser b
 	}
 
 	var userID sql.NullString
-	switch {
-	case newUser:
+	if newUser {
 		err = tx.QueryRowContext(ctx, `
 			SELECT 'user' || COALESCE(MAX(substring(label FROM 5)::int) + 1, 0)
 			FROM (
@@ -126,17 +109,14 @@ func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser b
 			) taken
 			WHERE label ~ '^user[0-9]+$'
 		`).Scan(&label)
-	case userLabel == "":
-		label = defaultLabel
+	} else {
+		label = cmp.Or(userLabel, defaultLabel)
 		err = tx.QueryRowContext(ctx, `SELECT user_id FROM users WHERE label = $1`, label).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
-		}
-	default:
-		label = userLabel
-		err = tx.QueryRowContext(ctx, `SELECT user_id FROM users WHERE label = $1`, label).Scan(&userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = ErrUnknownLabel
+			if userLabel != "" {
+				err = ErrUnknownLabel
+			}
 		}
 	}
 	if err != nil {
@@ -203,7 +183,7 @@ func (h *Handler) PairHello(c *gin.Context) {
 	serverNonce := services.RandomBytes(pairNonceLength)
 	resp := models.PairHelloResponse{
 		ServerNonce: serverNonce,
-		ServerProof: PairProof(code.proofKey, PairRoleServer, h.fingerprint(), req.AppNonce, serverNonce),
+		ServerProof: PairProof(code.proofKey, PairRoleServer, h.Settings.CertFingerprint, req.AppNonce, serverNonce),
 		Label:       code.label,
 	}
 	err = h.DB.QueryRowContext(ctx, `SELECT kdf_salt, kdf_params, wrapped_key_recovery FROM users WHERE label = $1`, code.label).
@@ -247,7 +227,7 @@ func (h *Handler) PairFinish(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	want := PairProof(code.proofKey, PairRoleClient, h.fingerprint(), req.AppNonce, req.ServerNonce)
+	want := PairProof(code.proofKey, PairRoleClient, h.Settings.CertFingerprint, req.AppNonce, req.ServerNonce)
 	if subtle.ConstantTimeCompare(want, req.ClientProof) != 1 {
 		h.failPairAttempt(c, tx, code.id, errInvalidPair)
 		return
@@ -423,10 +403,10 @@ const (
 // PairCodeStatus tracks code itself, so another code for the same label never reads as ours.
 // /pair/finish deletes the row and creates the session in one tx, so both are seen together.
 // A session may be revoked before the poll; that code then reads as replaced.
-func (h *Handler) PairCodeStatus(ctx context.Context, code string) (st PairStatus, device string, err error) {
+func PairCodeStatus(ctx context.Context, db *sql.DB, code string) (st PairStatus, device string, err error) {
 	lookup, _ := DerivePairKeys(code)
 	var live bool
-	err = h.DB.QueryRowContext(ctx, fmt.Sprintf(
+	err = db.QueryRowContext(ctx, fmt.Sprintf(
 		`SELECT expires_at > NOW() AND failed_attempts < %d FROM pair_codes WHERE lookup = $1`, maxPairAttempts,
 	), lookup).Scan(&live)
 	switch {
@@ -438,7 +418,7 @@ func (h *Handler) PairCodeStatus(ctx context.Context, code string) (st PairStatu
 		return PairPending, "", err
 	}
 	var name sql.NullString
-	err = h.DB.QueryRowContext(ctx, `
+	err = db.QueryRowContext(ctx, `
 		SELECT device_name FROM user_sessions WHERE pair_lookup = $1
 	`, lookup).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -453,8 +433,8 @@ func (h *Handler) PairCodeStatus(ctx context.Context, code string) (st PairStatu
 	return PairConsumed, name.String, nil
 }
 
-func (h *Handler) CancelPairCode(ctx context.Context, code string) error {
+func CancelPairCode(ctx context.Context, db *sql.DB, code string) error {
 	lookup, _ := DerivePairKeys(code)
-	_, err := h.DB.ExecContext(ctx, `DELETE FROM pair_codes WHERE lookup = $1`, lookup)
+	_, err := db.ExecContext(ctx, `DELETE FROM pair_codes WHERE lookup = $1`, lookup)
 	return err
 }

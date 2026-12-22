@@ -22,7 +22,7 @@ func tlsSelfHosted(t *testing.T) (*stack, *httptest.Server, string) {
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().Raw)
 	fp := hex.EncodeToString(sum[:])
-	s.h.Settings.CertFingerprint = func() string { return fp }
+	s.h.Settings.CertFingerprint = fp
 	return s, srv, fp
 }
 
@@ -100,7 +100,7 @@ func TestIntegrationPairClientAgainstServer(t *testing.T) {
 func TestIntegrationPairClientRefusesInterception(t *testing.T) {
 	s, srv, _ := tlsSelfHosted(t)
 	// The server proves a certificate other than the one the client sees: a TLS proxy in between.
-	s.h.Settings.CertFingerprint = func() string { return strings.Repeat("ab", 32) }
+	s.h.Settings.CertFingerprint = strings.Repeat("ab", 32)
 
 	_, err := clientPair(s, srv.URL, "", "pw", "")
 

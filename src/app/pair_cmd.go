@@ -27,7 +27,6 @@ type pairOptions struct {
 	User    string
 	NewUser bool
 	Plain   bool
-	Help    bool
 }
 
 const pairHelp = `Usage: lumaely pair [--user userN | --new-user] [--plain]
@@ -63,19 +62,14 @@ func parsePairArgs(args []string) (pairOptions, error) {
 	fs.StringVar(&o.User, "user", "", "")
 	fs.BoolVar(&o.NewUser, "new-user", false, "")
 	fs.BoolVar(&o.Plain, "plain", false, "")
-	fs.BoolVar(&o.Help, "help", false, "")
-	fs.BoolVar(&o.Help, "h", false, "")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return pairOptions{Help: true}, nil
-		}
 		return o, fmt.Errorf("%w (see lumaely pair --help)", err)
 	}
 	if fs.NArg() > 0 {
 		return o, fmt.Errorf("unexpected argument %q (see lumaely pair --help)", fs.Arg(0))
 	}
 	if o.User != "" && o.NewUser {
-		return o, handlers.ErrConflictingPair
+		return o, errors.New("--user and --new-user exclude each other")
 	}
 	return o, nil
 }
@@ -103,11 +97,11 @@ func selfHostedDB() (Config, *sql.DB, error) {
 
 func pairCommand(args []string, version string, out io.Writer) error {
 	opts, err := parsePairArgs(args)
-	if err != nil {
+	if errors.Is(err, flag.ErrHelp) {
+		_, err := io.WriteString(out, pairHelp)
 		return err
 	}
-	if opts.Help {
-		_, err := io.WriteString(out, pairHelp)
+	if err != nil {
 		return err
 	}
 	cfg, db, err := selfHostedDB()
@@ -121,7 +115,6 @@ func pairCommand(args []string, version string, out io.Writer) error {
 		return err
 	}
 	p := &pairing{
-		h:    handlers.NewHandler(db, nil, nil, nil, nil, handlers.Settings{Mode: cfg.Mode}),
 		db:   db,
 		opts: opts,
 		base: base,
@@ -245,7 +238,6 @@ func lanIP() string {
 }
 
 type pairing struct {
-	h        *handlers.Handler
 	db       *sql.DB
 	opts     pairOptions
 	base     pairScreen
@@ -260,11 +252,11 @@ type pairing struct {
 // issue cancels the screen's previous code first, so `r` with --new-user reuses its label.
 func (p *pairing) issue(ctx context.Context) error {
 	if p.code != "" && p.paired == nil {
-		if err := p.h.CancelPairCode(ctx, p.code); err != nil {
+		if err := handlers.CancelPairCode(ctx, p.db, p.code); err != nil {
 			return err
 		}
 	}
-	code, label, expires, err := p.h.IssuePairCode(ctx, p.opts.User, p.opts.NewUser)
+	code, label, expires, err := handlers.IssuePairCode(ctx, p.db, p.opts.User, p.opts.NewUser)
 	if err != nil {
 		return err
 	}
@@ -278,11 +270,11 @@ func (p *pairing) cancel() {
 	}
 	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	_ = p.h.CancelPairCode(ctx, p.code)
+	_ = handlers.CancelPairCode(ctx, p.db, p.code)
 }
 
 func (p *pairing) poll(ctx context.Context) error {
-	st, name, err := p.h.PairCodeStatus(ctx, p.code)
+	st, name, err := handlers.PairCodeStatus(ctx, p.db, p.code)
 	if err != nil {
 		return err
 	}
