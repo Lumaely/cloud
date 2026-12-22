@@ -64,8 +64,8 @@ func TestS3StorageIntegration(t *testing.T) {
 	if err := s.Delete(ctx, "user/entry/obj"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := s.client.StatObject(ctx, cfg.Bucket, "user/entry/obj", minio.StatObjectOptions{}); err == nil {
-		t.Error("object still exists after Delete")
+	if _, err := s.Download(ctx, "user/entry/obj"); err == nil {
+		t.Error("deleted object downloaded")
 	}
 
 	if err := s.EnsureBucket(ctx); err != nil {
@@ -88,4 +88,22 @@ func TestS3StorageIntegration(t *testing.T) {
 		t.Errorf("objects after DeletePrefix = %v, want [b/1]", left)
 	}
 	_ = s.Delete(ctx, "b/1")
+
+	wrongKey := cfg
+	wrongKey.SecretKey = "wrong"
+	if _, err := NewS3Storage(ctx, wrongKey); err == nil {
+		t.Error("NewS3Storage accepted a wrong secret key")
+	}
+	noBucket := &S3Storage{client: s.client, bucket: cfg.Bucket + "-missing"}
+	_, downloadErr := noBucket.Download(ctx, "k")
+	for call, err := range map[string]error{
+		"Upload":       noBucket.Upload(ctx, "k", strings.NewReader("x"), 1),
+		"Download":     downloadErr,
+		"Delete":       noBucket.Delete(ctx, "k"),
+		"DeletePrefix": noBucket.DeletePrefix(ctx, "k"),
+	} {
+		if err == nil {
+			t.Errorf("%s hid a storage error", call)
+		}
+	}
 }
