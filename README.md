@@ -42,16 +42,9 @@ cp .env.sample .env
 
 Fill `.env`, then use the scripts below. Compose reads it: wrap a value containing `$` in single quotes (`DB_PASSWORD='ab$cd'`).
 
-Upgrading a checkout that still runs the `cloud` Compose project (containers and volumes named `cloud_*`):
-
-1. Stop its containers: `docker compose -f docker-compose-dev.yml -p cloud down`.
-2. To keep that data, copy the `cloud_postgres_data` and `cloud_minio_data` volumes into `lumaely_postgres_data` and `lumaely_minio_data` before the first `start_prod`.
-3. Recreate a dev database whose schema came from `db/init/01_schema.sql`: `docker compose -f docker-compose-dev.yml down -v`. goose would otherwise mark it as migration 1 whatever its tables are.
-4. Recreate the same way a dev database migrated before the current `00001_baseline.sql` (it lacks tables or columns such as `records`, `attachments`, `pair_codes` or `users.label`). goose sees migration 1 as applied and prints `no migration to apply`; sign-in, sync and file routes then return 500.
-
 ## Scripts
 
-All scripts live in `src/scripts/`, run from any folder, and print their usage with `--help`. `start_dev`, `start_prod` and `apply_migration --dev`/`--prod` need `.env` at the repository root and stop with exit code 1 when it is missing; `build_prod` and `apply_migration --local` do not.
+All scripts live in `src/scripts/`, run from any folder, and print their usage with `--help`. `start_dev` and `start_prod` need `.env` at the repository root and stop with exit code 1 when it is missing.
 
 | Script | Does |
 |---|---|
@@ -71,11 +64,9 @@ src/scripts/start_dev -d     # background
 
 - Builds `Dockerfile.dev` and runs `docker compose -f docker-compose-dev.yml up --build` with your options.
 - Starts `db` (Postgres, port 5432), `s3` (MinIO API port 9000, console port 9001) and `app`.
-- `app` waits for healthy `db` and `s3`, applies pending migrations, then serves on http://localhost:8080.
-- Every hour the server deletes `email_codes` rows whose code expired and whose 60 s throttle and 24 h cap windows ended.
-- On SIGINT/SIGTERM it stops accepting requests, then waits up to 15 s for in-flight requests and pending emails.
-- `app` rebuilds and restarts on every file change (air).
-- Stop it with `docker compose -f docker-compose-dev.yml down`; add `-v` to erase the dev database and files.
+- `app` waits for healthy `db` and `s3`, then serves on http://localhost:8080.
+- `app` rebuilds and restarts when a `.go` file changes (air). Restart it after changing a migration or `emails.yaml`.
+- Stop it with `docker compose -f docker-compose-dev.yml down`.
 
 ### `build_prod [VERSION]`
 
@@ -186,13 +177,13 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `DATABASE_URL` | empty | Full Postgres URL; replaces the `DB_*` values. Host only: Compose blanks it in containers. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `localhost`, `5432`, `Admin`, dev password, `Lumaely-db` | Postgres connection. |
 | `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_BUCKET`, `MINIO_REGION`, `MINIO_USE_SSL` | `localhost:9000`, `minioadmin`, `minioadmin`, `journal-attachments`, `us-east-1`, `false` | S3 storage. |
-| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (no email routes, no `POST /users/register`, no quota, sessions never expire). Self-hosted refuses to start when `SERVER_SECRET`, the database password or `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` is empty, a default or contains `change-me`. |
+| `SERVER_MODE` | `cloud` | `cloud` or `self-hosted` (differences in [API.md](src/docs/API.md#self-hosted)). Self-hosted refuses to start when `SERVER_SECRET`, the database password or `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` is empty, a default or contains `change-me`. |
 | `SERVER_SECRET` | random per start | Keeps fake login salts stable and keys emailed-code hashes; required in production. |
 | `PUBLIC_URL` | empty | Self-hosted only. Empty: local mode, HTTPS on `HTTPS_PORT` with a self-signed certificate. Set: domain mode, plain HTTP on 8080 behind your reverse proxy. |
 | `HTTPS_PORT` | `8443` | Local-mode HTTPS port. |
 | `LAN_ADDRESS` | empty (auto-detect) | Local mode: host IP or hostname on the home network, used in the `pair` QR code. Needed under Docker. |
 | `DATA_DIR` | `/data` | Local-mode certificate folder (`tls/cert.pem`, `tls/key.pem`), created on first start and reused; keep it in a volume. |
-| `STORAGE_QUOTA_BYTES` | 5 GiB in cloud mode, 0 (unlimited) in self-hosted | Per-account file quota. Previews are not counted; each is at most 256 KiB and, when the quota is not 0, at most the size of its file. |
+| `STORAGE_QUOTA_BYTES` | 5 GiB in cloud mode, 0 (unlimited) in self-hosted | Per-account file quota; rules in [API.md](src/docs/API.md#files). |
 | `MAIL_DRIVER` | `log` | Email sending; `log` writes emails to the server log, `scaleway` sends through Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION` | empty, empty, `fr-par` | Scaleway credentials; required when `MAIL_DRIVER=scaleway`. |
 | `TRUSTED_PROXIES` | none | Proxy IPs/CIDRs, so rate limits see client IPs. |
@@ -303,4 +294,4 @@ MINIO_TEST_ENDPOINT=localhost:9000 MINIO_TEST_ACCESS_KEY=minioadmin MINIO_TEST_S
 go test ./...
 ```
 
-CI (`.github/workflows/tests.yaml`) runs shellcheck on the scripts and the self-hosted installer, vet, and every test with Postgres and MinIO containers on each push. A new push to a branch cancels its running workflow.
+CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `main`: it builds the image and starts the production stack, checks gofmt, vet and shellcheck, and runs every test with Postgres and MinIO containers. A new push cancels the run in progress for the same pull request or branch.

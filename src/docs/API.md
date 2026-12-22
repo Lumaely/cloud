@@ -1,6 +1,6 @@
 # Lumaely Cloud API
 
-Contract between the app and the cloud server. The machine-readable copy is [openapi.yaml](openapi.yaml); a test keeps its routes equal to the router's. All bodies are JSON unless stated. Binary fields (`[]byte`) are base64 strings. Protected routes take `Authorization: Bearer <token>`.
+Contract between the app and the cloud server. The machine-readable copy is [openapi.yaml](openapi.yaml); a test keeps its routes equal to the router's. All bodies are JSON unless stated. Binary fields (`[]byte`) are base64 strings. Protected routes take `Authorization: Bearer <token>`. A 500 answers `{"error": "Internal error"}`; its cause is in the server log.
 
 ## Zero-knowledge keys
 
@@ -51,7 +51,7 @@ Returned by register, login, recovery and `GET /users/me/keys`.
 |---|---|---|
 | `POST /users/login/params` | `{email}` | `{kdf_salt, kdf_params}`. Unknown emails get a stable fake salt. |
 | `POST /users/register/start` | `{email}` | Cloud mode only. 202, also for an address that already has an account: it gets an "already have an account" notice with no code, a new address gets a 6-digit code valid 15 min. A request within 60 s of the last one, or past 10 codes sent to the address in 24 h, sends nothing and keeps that code. 503 `{"error": "Failed to send email"}` when the email fails; retry at once. |
-| `POST /users/register` | `{email, code, auth_key, recovery_auth_key, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery, device?}` | 201 `{token, user, keys}`, 409 email taken. Cloud mode: `code` is the emailed sign-up code; 401 when missing, wrong or expired, and 5 wrong codes burn it. Self-hosted: no `code`. |
+| `POST /users/register` | `{email, code, auth_key, recovery_auth_key, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery, device?}` | Cloud mode only. 201 `{token, user, keys}`, 409 email taken. `code` is the emailed sign-up code; 401 when missing, wrong or expired, and 5 wrong codes burn it. |
 | `POST /users/login` | `{email, auth_key, device?}` | 200 `{token, user, keys}`, 401 |
 | `POST /users/recover/start` | `{email, recovery_auth_key}` | 200 `{recovery_token, wrapped_key_recovery}` (valid 15 min), 401 |
 | `POST /users/recover/finish` | `{recovery_token, auth_key, kdf_salt, kdf_params, wrapped_key_password, device?}` | 200 `{token, user, keys}`. Signs out every other device. |
@@ -182,7 +182,7 @@ Files are uploaded on their own and are not linked to records: the day blob list
 
 - `id` is a lowercase UUIDv7 chosen by the app. Files and previews are immutable: a retry after a lost response gets 409, which means it is stored.
 - The app deletes a day's files when it deletes the day. `GET /attachments` finds files no entry lists any more.
-- Files count against the account quota (`STORAGE_QUOTA_BYTES`, 5 GiB on Lumaely Cloud, 0 on self-hosted). Previews do not; each is at most 256 KiB and, when the quota is not 0, at most the size of its file.
+- Files count against the account quota (`STORAGE_QUOTA_BYTES`, 5 GiB on Lumaely Cloud, 0 on self-hosted). Previews do not.
 
 ## Shared conventions
 
