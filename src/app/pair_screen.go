@@ -90,7 +90,7 @@ func pairChecklist(s pairScreen) []string {
 	}
 	if s.Domain != "" {
 		if s.CertUntil.IsZero() {
-			lines = append(lines, "[!] Couldn't reach "+s.URL+" from here, check from your phone")
+			lines = append(lines, "[!] Couldn't confirm "+s.URL+" from here, check from your phone")
 		} else {
 			lines = append(lines, "[✓] Reachable at "+s.URL, "[✓] Certificate valid until "+s.CertUntil.Format("2006-01-02"))
 		}
