@@ -8,7 +8,7 @@ body:
     attributes:
       label: Bug description
       description: A clear and concise description of the issue.
-      placeholder: "ex: The /api endpoint returns a 500 Internal Server Error when sending a payload larger than 5MB."
+      placeholder: "ex: PUT /attachments/{id} returns a 500 Internal Server Error when sending a file larger than 5MB."
     validations:
       required: true
 
@@ -18,7 +18,7 @@ body:
       label: Steps to reproduce
       description: How can we trigger this bug?
       placeholder: |
-        1. Send a POST request to '/api' with the following JSON: ...
+        1. Send a POST request to '/changes' with the following JSON: ...
         2. Check the server logs
         3. See error
     validations:
@@ -45,13 +45,6 @@ body:
       label: Server logs and/or stacktrace
       description: Paste your Go panic logs, Docker logs, or database errors here.
       placeholder: "Paste your `docker logs <image>` output here."
-
-  - type: textarea
-    id: logs_screenshots
-    attributes:
-      label: Screenshots and/or logs
-      description: Drag and drop screenshots, screen recordings, or paste your Flutter console stacktrace here.
-      placeholder: "Paste your flutter run logs or drop your images here."
 
   - type: checkboxes
     id: checklist

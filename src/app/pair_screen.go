@@ -89,11 +89,10 @@ func pairChecklist(s pairScreen) []string {
 		lines[0] = "[!] Server not responding"
 	}
 	if s.Domain != "" {
-		lines = append(lines, "[✓] Reachable at "+s.URL)
 		if s.CertUntil.IsZero() {
-			lines = append(lines, "[!] Couldn't confirm, check from your phone")
+			lines = append(lines, "[!] Couldn't confirm "+s.URL+" from here, check from your phone")
 		} else {
-			lines = append(lines, "[✓] Certificate valid until "+s.CertUntil.Format("2006-01-02"))
+			lines = append(lines, "[✓] Reachable at "+s.URL, "[✓] Certificate valid until "+s.CertUntil.Format("2006-01-02"))
 		}
 	} else {
 		lines = append(lines,

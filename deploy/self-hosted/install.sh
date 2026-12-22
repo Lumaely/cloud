@@ -47,9 +47,20 @@ main() {
 		)
 	fi
 
-	# /usr/local/bin when writable, else ~/.local/bin: no sudo prompt.
-	bin="${LUMAELY_BIN:-/usr/local/bin}"
-	[ -w "$bin" ] || bin="$HOME/.local/bin"
+	# Default: /usr/local/bin when writable, else ~/.local/bin, so no sudo prompt.
+	if [ -n "${LUMAELY_BIN:-}" ]; then
+		bin=$LUMAELY_BIN
+		if ! mkdir -p "$bin" 2>/dev/null || [ ! -w "$bin" ]; then
+			bin=$(pwd)
+			# From the home folder, "lumaely" is already the data folder.
+			[ ! -d "$bin/lumaely" ] || bin="$bin/lumaely"
+			echo "Error: cannot write to LUMAELY_BIN ($LUMAELY_BIN). Installing the lumaely command in $bin instead." >&2
+		fi
+	elif [ -w /usr/local/bin ]; then
+		bin=/usr/local/bin
+	else
+		bin="$HOME/.local/bin"
+	fi
 	mkdir -p "$bin"
 	fetch lumaely "$bin/lumaely"
 	chmod 755 "$bin/lumaely"

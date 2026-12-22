@@ -2,7 +2,6 @@ package test
 
 import (
 	"bytes"
-	"cloud/src/handlers"
 	"cloud/src/pairclient"
 	"context"
 	"crypto/sha256"
@@ -17,12 +16,12 @@ var lightKDF = pairclient.KDFParams{Alg: "argon2id", M: 1024, T: 1, P: 1}
 
 // tlsSelfHosted serves the router over TLS with a self-made certificate, like local mode.
 func tlsSelfHosted(t *testing.T) (*stack, *httptest.Server, string) {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
+	s := newSelfHosted(t, "")
 	srv := httptest.NewTLSServer(s.router)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().Raw)
 	fp := hex.EncodeToString(sum[:])
-	s.h.Settings.CertFingerprint = func() string { return fp }
+	s.h.Settings.CertFingerprint = fp
 	return s, srv, fp
 }
 
@@ -100,7 +99,7 @@ func TestIntegrationPairClientAgainstServer(t *testing.T) {
 func TestIntegrationPairClientRefusesInterception(t *testing.T) {
 	s, srv, _ := tlsSelfHosted(t)
 	// The server proves a certificate other than the one the client sees: a TLS proxy in between.
-	s.h.Settings.CertFingerprint = func() string { return strings.Repeat("ab", 32) }
+	s.h.Settings.CertFingerprint = strings.Repeat("ab", 32)
 
 	_, err := clientPair(s, srv.URL, "", "pw", "")
 

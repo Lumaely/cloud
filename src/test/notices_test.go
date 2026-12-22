@@ -27,32 +27,20 @@ func (s *stack) noNotice() {
 	}
 }
 
-func (s *stack) passwordBody(a *account, newKey []byte, extra map[string]any) map[string]any {
-	body := map[string]any{
-		"current_auth_key": a.authKey, "auth_key": newKey,
-		"kdf_salt": randomBytes(s.t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password": []byte("rewrapped"),
-	}
-	for k, v := range extra {
-		body[k] = v
-	}
-	return body
-}
-
 // changePassword expects 204, then moves a.authKey to the new key.
 func (s *stack) changePassword(a *account, extra map[string]any) {
 	s.t.Helper()
 	newKey := randomBytes(s.t, 32)
-	expect(s.t, s.do(http.MethodPut, "/users/me/password", a.token, s.passwordBody(a, newKey, extra)), http.StatusNoContent)
+	body := passwordKeys(s.t, newKey, extra)
+	body["current_auth_key"] = a.authKey
+	expect(s.t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusNoContent)
 	a.authKey = newKey
 }
 
 func TestIntegrationNoticeSignIn(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("alice@test.local")
-	expect(t, s.do(http.MethodPost, "/users/login", "", map[string]any{
-		"email": a.email, "auth_key": a.authKey, "device": map[string]string{"name": "Pixel 9", "platform": "android"},
-	}), http.StatusOK)
+	s.loginOn(a, "Pixel 9", "android")
 	body := s.onlyNotice("New sign-in to your Lumaely account")
 	for _, want := range []string{"Pixel 9", "android", "UTC", "change your password"} {
 		if !strings.Contains(body, want) {
@@ -87,8 +75,7 @@ func TestIntegrationNoticePasswordChange(t *testing.T) {
 	s.changePassword(a, map[string]any{"recovery": rec})
 	s.onlyNotice("Your Lumaely recovery key was replaced")
 
-	wrong := s.passwordBody(a, randomBytes(t, 32), nil)
-	wrong["current_auth_key"] = randomBytes(t, 32)
+	wrong := passwordKeys(t, randomBytes(t, 32), map[string]any{"current_auth_key": randomBytes(t, 32)})
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, wrong), http.StatusUnauthorized)
 	s.noNotice()
 }
@@ -99,11 +86,10 @@ func TestIntegrationNoticeRecoveryUsed(t *testing.T) {
 	w := s.do(http.MethodPost, "/users/recover/start", "", map[string]any{"email": a.email, "recovery_auth_key": a.recoveryKey})
 	expect(t, w, http.StatusOK)
 	s.noNotice()
-	expect(t, s.do(http.MethodPost, "/users/recover/finish", "", map[string]any{
-		"recovery_token": decode[models.RecoverStartResponse](t, w).RecoveryToken, "auth_key": a.authKey,
-		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password": []byte("rewrapped"), "device": map[string]string{"name": "Mac", "platform": "macos"},
-	}), http.StatusOK)
+	expect(t, s.do(http.MethodPost, "/users/recover/finish", "", passwordKeys(t, a.authKey, map[string]any{
+		"recovery_token": decode[models.RecoverStartResponse](t, w).RecoveryToken,
+		"device":         map[string]string{"name": "Mac", "platform": "macos"},
+	})), http.StatusOK)
 	body := s.onlyNotice("Your Lumaely recovery key was used")
 	if !strings.Contains(body, "Mac") {
 		t.Errorf("body missing device: %s", body)

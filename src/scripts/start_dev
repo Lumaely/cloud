@@ -8,7 +8,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 Usage: src/scripts/start_dev [docker compose up options, e.g. -d]
 
 Builds the dev image and starts db, s3 and app from docker-compose-dev.yml.
-The app applies pending migrations, then serves on http://localhost:8080 and rebuilds on file changes.
+The app applies pending migrations, then serves on http://localhost:8080 and rebuilds when a .go file changes.
 EOF
   exit 0
 fi

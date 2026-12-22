@@ -22,14 +22,14 @@ type Settings struct {
 	Mode         string
 	StorageQuota int64 // bytes; 0 = unlimited
 	ServerSecret []byte
-	// CertFingerprint is the served certificate's hex SHA-256, "" in domain mode; nil means "".
-	CertFingerprint func() string
+	// CertFingerprint is the served certificate's hex SHA-256, "" in domain mode.
+	CertFingerprint string
 }
 
 type Handler struct {
 	DB       *sql.DB
 	Auth     *services.AuthService
-	Storage  services.BlobStorage
+	Storage  *services.S3Storage
 	Mailer   services.Mailer
 	Emails   *services.EmailCatalog
 	Settings Settings
@@ -38,7 +38,7 @@ type Handler struct {
 	labelLimit *middleware.RateLimiter
 }
 
-func NewHandler(db *sql.DB, auth *services.AuthService, storage services.BlobStorage, mailer services.Mailer, emails *services.EmailCatalog, settings Settings) *Handler {
+func NewHandler(db *sql.DB, auth *services.AuthService, storage *services.S3Storage, mailer services.Mailer, emails *services.EmailCatalog, settings Settings) *Handler {
 	return &Handler{
 		DB:         db,
 		Auth:       auth,

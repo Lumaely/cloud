@@ -5,10 +5,12 @@ import (
 	"cloud/src/services"
 	"reflect"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var configEnvKeys = []string{
-	"DATABASE_URL", "MIGRATIONS_DIR", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME",
+	"DATABASE_URL", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME",
 	"SERVER_MODE", "SERVER_SECRET", "STORAGE_QUOTA_BYTES", "MAIL_DRIVER", "SCW_SECRET_KEY", "SCW_PROJECT_ID", "SCW_REGION", "TRUSTED_PROXIES",
 	"MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BUCKET", "MINIO_REGION", "MINIO_USE_SSL",
 	"PUBLIC_URL", "DATA_DIR", "HTTPS_PORT", "LAN_ADDRESS",
@@ -161,10 +163,16 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 }
 
 func TestPostgresDSN(t *testing.T) {
-	cfg := Config{DBHost: "h", DBPort: "1", DBUser: "u", DBPassword: "p", DBName: "n"}
-	const want = "host=h port=1 user=u password=p dbname=n sslmode=disable"
-	if got := cfg.PostgresDSN(); got != want {
-		t.Errorf("PostgresDSN() = %q, want %q", got, want)
+	for _, password := range []string{"p", "with space", `back\slash`, "a@b:c/d?e#f%20", "quo'te$"} {
+		cfg := Config{DBHost: "h", DBPort: "1", DBUser: "u", DBPassword: password, DBName: "Lumaely-db"}
+		got, err := pgx.ParseConfig(cfg.PostgresDSN())
+		if err != nil {
+			t.Errorf("password %q: %v", password, err)
+			continue
+		}
+		if got.Host != "h" || got.Port != 1 || got.User != "u" || got.Password != password || got.Database != "Lumaely-db" || got.TLSConfig != nil {
+			t.Errorf("password %q parsed as %s:%d %s %q %s", password, got.Host, got.Port, got.User, got.Password, got.Database)
+		}
 	}
 }
 
@@ -205,7 +213,7 @@ func TestRunCommands(t *testing.T) {
 		t.Errorf("version: %v", err)
 	}
 	if err := Run([]string{"pair"}, "test"); err == nil {
-		t.Error("pair should report it is not available yet")
+		t.Error("pair accepted in cloud mode")
 	}
 	if err := Run([]string{"nope"}, "test"); err == nil {
 		t.Error("unknown command accepted")

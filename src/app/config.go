@@ -4,6 +4,7 @@ import (
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,7 +17,6 @@ const defaultQuotaBytes = 5 << 30
 // Config is the runtime configuration read from the environment.
 type Config struct {
 	DatabaseURL    string
-	MigrationsDir  string
 	DBHost         string
 	DBPort         string
 	DBUser         string
@@ -38,15 +38,14 @@ type Config struct {
 
 func loadConfig() (Config, error) {
 	cfg := Config{
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		MigrationsDir: os.Getenv("MIGRATIONS_DIR"),
-		DBHost:        getEnv("DB_HOST", "localhost"),
-		DBPort:        getEnv("DB_PORT", "5432"),
-		DBUser:        getEnv("DB_USER", "Admin"),
-		DBPassword:    getEnv("DB_PASSWORD", "LumaelyPasswordChangeMePlz"),
-		DBName:        getEnv("DB_NAME", "Lumaely-db"),
-		Mode:          getEnv("SERVER_MODE", handlers.ModeCloud),
-		ServerSecret:  os.Getenv("SERVER_SECRET"),
+		DatabaseURL:  os.Getenv("DATABASE_URL"),
+		DBHost:       getEnv("DB_HOST", "localhost"),
+		DBPort:       getEnv("DB_PORT", "5432"),
+		DBUser:       getEnv("DB_USER", "Admin"),
+		DBPassword:   getEnv("DB_PASSWORD", "LumaelyPasswordChangeMePlz"),
+		DBName:       getEnv("DB_NAME", "Lumaely-db"),
+		Mode:         getEnv("SERVER_MODE", handlers.ModeCloud),
+		ServerSecret: os.Getenv("SERVER_SECRET"),
 		Mail: services.MailConfig{
 			Driver:    getEnv("MAIL_DRIVER", "log"),
 			SecretKey: os.Getenv("SCW_SECRET_KEY"),
@@ -135,8 +134,14 @@ func (c Config) PostgresDSN() string {
 	if c.DatabaseURL != "" {
 		return c.DatabaseURL
 	}
-	return fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-		c.DBHost, c.DBPort, c.DBUser, c.DBPassword, c.DBName)
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.DBUser, c.DBPassword),
+		Host:     net.JoinHostPort(c.DBHost, c.DBPort),
+		Path:     c.DBName,
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
 }
 
 func getEnv(key, fallback string) string {

@@ -1,55 +1,20 @@
 package test
 
 import (
-	"bytes"
 	"cloud/src/models"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/google/uuid"
 )
 
 var collections = []string{"entries", "patterns", "activities", "places", "bookmark-folders", "bookmarks"}
 
-func dayID(t *testing.T) string {
-	return hex.EncodeToString(randomBytes(t, 32))
-}
-
-func uuidV7(t *testing.T) string {
-	id, err := uuid.NewV7()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id.String()
-}
-
-func (s *stack) put(token, collection, id string, version int, blob string) *httptest.ResponseRecorder {
-	s.t.Helper()
-	return s.do(http.MethodPut, "/"+collection+"/"+id, token, map[string]any{"version": version, "blob": []byte(blob)})
-}
-
 func (s *stack) del(token, collection, id string, version int) *httptest.ResponseRecorder {
 	s.t.Helper()
 	return s.do(http.MethodDelete, "/"+collection+"/"+id+"?version="+strconv.Itoa(version), token, nil)
-}
-
-func (s *stack) create(token, collection, id, blob string) models.Record {
-	s.t.Helper()
-	w := s.put(token, collection, id, 0, blob)
-	expect(s.t, w, http.StatusCreated)
-	return decode[models.Record](s.t, w)
-}
-
-func (s *stack) changes(token, query string) models.Page[models.Record] {
-	s.t.Helper()
-	w := s.do(http.MethodGet, "/changes"+query, token, nil)
-	expect(s.t, w, http.StatusOK)
-	return decode[models.Page[models.Record]](s.t, w)
 }
 
 func (s *stack) pushChanges(token string, changes []map[string]any) []models.ChangeResult {
@@ -190,6 +155,12 @@ func TestIntegrationRecordChangeFeed(t *testing.T) {
 	if empty := s.changes(a.token, "?cursor="+strconv.FormatInt(rest.NextCursor, 10)); len(empty.Items) != 0 || empty.NextCursor != rest.NextCursor {
 		t.Errorf("caught-up page = %+v", empty)
 	}
+	if all := s.changes(a.token, "?cursor=&limit="); len(all.Items) != 3 || all.HasMore {
+		t.Errorf("empty cursor and limit = %+v", all)
+	}
+	if all := s.changes(a.token, "?limit=500"); len(all.Items) != 3 {
+		t.Errorf("limit=500 = %+v", all)
+	}
 	expect(t, s.do(http.MethodGet, "/changes?limit=501", a.token, nil), http.StatusBadRequest)
 
 	newDay := dayID(t)
@@ -232,11 +203,7 @@ func TestIntegrationRecordChangeFeed(t *testing.T) {
 		tooMany[i] = map[string]any{"collection": "patterns", "id": uuidV7(t), "version": 0, "blob": []byte("x")}
 	}
 	expect(t, s.do(http.MethodPost, "/changes", a.token, map[string]any{"changes": tooMany}), http.StatusBadRequest)
-	req := httptest.NewRequest(http.MethodPost, "/changes", bytes.NewReader([]byte("not json")))
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	w := httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
-	expect(t, w, http.StatusBadRequest)
+	expect(t, s.do(http.MethodPost, "/changes", a.token, strings.NewReader("not json")), http.StatusBadRequest)
 }
 
 func TestIntegrationRecordConcurrentCreatesOfOneDay(t *testing.T) {

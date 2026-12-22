@@ -4,11 +4,14 @@ import (
 	"cloud/src/services"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"time"
 
@@ -16,14 +19,24 @@ import (
 )
 
 const (
-	codeSignup     = "signup"
-	codeErase      = "erase"
-	codeResendWait = 60 * time.Second
-	codeDailyCap   = 10
-	codeCapWindow  = 24 * time.Hour
+	maxCodeAttempts = 5
+	codeSignup      = "signup"
+	codeErase       = "erase"
+	codeResendWait  = 60 * time.Second
+	codeDailyCap    = 10
+	codeCapWindow   = 24 * time.Hour
 )
 
 var errCodeInvalid = errors.New("invalid or expired code")
+
+func randomDigits(n int) (string, error) {
+	max := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	v, err := rand.Int(rand.Reader, max)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", n, v), nil
+}
 
 // issueCode emails a fresh code for (email, kind) unless one was sent within codeResendWait
 // or codeDailyCap codes were sent in the current codeCapWindow.
@@ -116,24 +129,28 @@ func (h *Handler) checkCode(ctx context.Context, q queryer, email, kind, code st
 	return errCodeInvalid
 }
 
+// consumeCode checks an emailed code inside tx; false when it answered instead.
+func (h *Handler) consumeCode(c *gin.Context, tx *sql.Tx, email, kind, code string) bool {
+	err := h.checkCode(c.Request.Context(), tx, email, kind, code)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, errCodeInvalid) {
+		// Commit keeps the failed attempt counted.
+		if err = tx.Commit(); err == nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired code"})
+			return false
+		}
+	}
+	serverError(c, err)
+	return false
+}
+
 // codeHash keys the hash with the server secret: 6 digits are too few to resist brute force on a leaked table.
 func (h *Handler) codeHash(email, kind, code string) string {
 	mac := hmac.New(sha256.New, h.Settings.ServerSecret)
 	mac.Write([]byte("email-code:" + kind + ":" + email + ":" + code))
 	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// notify sends a notice in the background; a failed notice never fails the request.
-func (h *Handler) notify(kind services.EmailKind, to string, data services.EmailData) {
-	h.inBackground(func() {
-		e, err := h.Emails.Render(kind, to, data)
-		if err == nil {
-			err = h.Mailer.Send(context.Background(), e)
-		}
-		if err != nil {
-			log.Printf("notice %s to %q failed: %v", kind, to, err)
-		}
-	})
 }
 
 // inBackground runs fn after the response; WaitNotices waits for it.

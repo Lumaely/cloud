@@ -102,14 +102,15 @@ func ListDevices(ctx context.Context, db *sql.DB, label string, out io.Writer) e
 
 // RevokeDevice deletes the session and its device secret; label, when set, must own it.
 func RevokeDevice(ctx context.Context, db *sql.DB, label, id string) error {
-	if _, err := uuid.Parse(id); err != nil {
+	sessionID, err := uuid.Parse(id)
+	if err != nil {
 		return ErrUnknownDevice
 	}
 	res, err := db.ExecContext(ctx, `
 		DELETE FROM user_sessions s USING users u
 		WHERE s.user_id = u.user_id AND s.session_id = $1
 		  AND u.label IS NOT NULL AND ($2 = '' OR u.label = $2)
-	`, id, label)
+	`, sessionID.String(), label)
 	if err != nil {
 		return err
 	}

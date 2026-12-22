@@ -7,37 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"cloud/src/handlers"
 	"cloud/src/models"
 )
-
-type sessionView struct {
-	SessionID  string    `json:"session_id"`
-	DeviceName *string   `json:"device_name"`
-	Platform   *string   `json:"platform"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastSeenAt time.Time `json:"last_seen_at"`
-	Current    bool      `json:"current"`
-}
-
-func (s *stack) sessions(token string) []sessionView {
-	s.t.Helper()
-	w := s.do(http.MethodGet, "/users/me/sessions", token, nil)
-	expect(s.t, w, http.StatusOK)
-	if strings.Contains(w.Body.String(), "token") {
-		s.t.Errorf("session list leaks a token field: %s", w.Body.String())
-	}
-	return decode[[]sessionView](s.t, w)
-}
-
-func (s *stack) loginOn(a *account, name, platform string) string {
-	s.t.Helper()
-	w := s.do(http.MethodPost, "/users/login", "", map[string]any{
-		"email": a.email, "auth_key": a.authKey, "device": map[string]string{"name": name, "platform": platform},
-	})
-	expect(s.t, w, http.StatusOK)
-	return decode[models.AuthResponse](s.t, w).Token
-}
 
 func (s *stack) setLastSeen(sessionID, ago string) {
 	s.t.Helper()
@@ -55,13 +26,6 @@ func (s *stack) lastSeen(sessionID string) time.Time {
 	return at
 }
 
-func deref(p *string) string {
-	if p == nil {
-		return "<nil>"
-	}
-	return *p
-}
-
 func TestIntegrationDeviceList(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("dev@test.local")
@@ -72,7 +36,7 @@ func TestIntegrationDeviceList(t *testing.T) {
 	if len(list) != 3 {
 		t.Fatalf("sessions = %+v", list)
 	}
-	byName := map[string]sessionView{}
+	byName := map[string]models.Session{}
 	for _, v := range list {
 		byName[deref(v.DeviceName)] = v
 	}
@@ -117,7 +81,7 @@ func TestIntegrationDeviceStoredOnEverySessionRoute(t *testing.T) {
 		}
 	}
 
-	a := &account{email: "every@test.local", authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
+	a := newAccount(t, "every@test.local")
 	body := s.signupFields(a)
 	body["device"] = device
 	w := s.do(http.MethodPost, "/users/register", "", body)
@@ -126,11 +90,9 @@ func TestIntegrationDeviceStoredOnEverySessionRoute(t *testing.T) {
 
 	w = s.do(http.MethodPost, "/users/recover/start", "", map[string]any{"email": a.email, "recovery_auth_key": a.recoveryKey})
 	expect(t, w, http.StatusOK)
-	w = s.do(http.MethodPost, "/users/recover/finish", "", map[string]any{
-		"recovery_token": decode[models.RecoverStartResponse](t, w).RecoveryToken, "auth_key": a.authKey,
-		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password": []byte("rewrapped"), "device": device,
-	})
+	w = s.do(http.MethodPost, "/users/recover/finish", "", passwordKeys(t, a.authKey, map[string]any{
+		"recovery_token": decode[models.RecoverStartResponse](t, w).RecoveryToken, "device": device,
+	}))
 	expect(t, w, http.StatusOK)
 	check(decode[models.AuthResponse](t, w).Token)
 
@@ -159,7 +121,7 @@ func TestIntegrationDeviceFieldsLimitedTo64Characters(t *testing.T) {
 	if got := login("phone", strings.Repeat("a", 65)); got != http.StatusBadRequest {
 		t.Errorf("65-character platform = %d, want 400", got)
 	}
-	reg := s.keyFields(&account{email: "long2@test.local", authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+	reg := s.keyFields(newAccount(t, "long2@test.local"))
 	reg["device"] = map[string]string{"name": strings.Repeat("a", 65)}
 	expect(t, s.do(http.MethodPost, "/users/register", "", reg), http.StatusBadRequest)
 }
@@ -296,8 +258,8 @@ func TestIntegrationDeviceSessionWithoutExpiryStaysValid(t *testing.T) {
 }
 
 func TestIntegrationDeviceSelfHostedSessionNeverExpires(t *testing.T) {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	a := s.register("solo@test.local")
+	s := newSelfHosted(t, "")
+	a, _ := s.pairFirst()
 	var expires sql.NullTime
 	if err := s.db.QueryRow(`SELECT expires_at FROM user_sessions WHERE user_id = $1`, a.userID).Scan(&expires); err != nil {
 		t.Fatal(err)
@@ -308,17 +270,13 @@ func TestIntegrationDeviceSelfHostedSessionNeverExpires(t *testing.T) {
 }
 
 func TestIntegrationPairSchema(t *testing.T) {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	a := s.register("solo@test.local")
-	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, a.userID); err != nil {
-		t.Fatal(err)
-	}
-	b := s.register("two@test.local")
-	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, b.userID); err == nil {
+	s := newSelfHosted(t, "")
+	a, _ := s.pairFirst()
+	if _, err := s.db.Exec(`
+		INSERT INTO users (label, auth_hash, recovery_auth_hash, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery)
+		SELECT label, auth_hash, recovery_auth_hash, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery FROM users
+	`); err == nil {
 		t.Error("duplicate label accepted")
-	}
-	if _, err := s.db.Exec(`UPDATE user_sessions SET device_secret_hash = 'h' WHERE user_id = $1`, a.userID); err != nil {
-		t.Fatal(err)
 	}
 
 	insert := `INSERT INTO pair_codes (user_id, label, lookup, proof_key, expires_at) VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes')`

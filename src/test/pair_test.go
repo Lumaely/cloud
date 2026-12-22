@@ -9,8 +9,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -51,28 +50,13 @@ type device struct {
 	hello       models.PairHelloResponse
 }
 
-func newSelfHosted(t *testing.T, fingerprint string) *stack {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	s.h.Settings.CertFingerprint = func() string { return fingerprint }
-	return s
-}
-
-func (s *stack) issue(label string, newUser bool) (string, string) {
-	s.t.Helper()
-	code, got, _, err := s.h.IssuePairCode(context.Background(), label, newUser)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return code, got
-}
-
 func (s *stack) device(code, fingerprint string) *device {
 	return &device{s: s, code: code, fingerprint: fingerprint, appNonce: randomBytes(s.t, 32)}
 }
 
 func (d *device) sayHello() *httptest.ResponseRecorder {
 	lookup, _ := pairKeys(d.s.t, d.code)
-	w := d.s.doFrom(d.s.anyIP(), http.MethodPost, "/pair/hello", map[string]any{"lookup": lookup, "app_nonce": d.appNonce})
+	w := d.s.doFrom(d.s.anyIP(), http.MethodPost, "/pair/hello", "", map[string]any{"lookup": lookup, "app_nonce": d.appNonce})
 	if w.Code == http.StatusOK {
 		d.hello = decode[models.PairHelloResponse](d.s.t, w)
 	}
@@ -91,69 +75,8 @@ func (d *device) finish(extra map[string]any) *httptest.ResponseRecorder {
 		"client_proof": pairProof(key, "lumaely-pair-client", d.fingerprint, d.appNonce, d.hello.ServerNonce),
 		"device":       map[string]string{"name": "Pixel", "platform": "android"},
 	}
-	for k, v := range extra {
-		body[k] = v
-	}
-	return d.s.doFrom(d.s.anyIP(), http.MethodPost, "/pair/finish", body)
-}
-
-func bundle(a *account) map[string]any {
-	return map[string]any{
-		"auth_key": a.authKey, "recovery_auth_key": a.recoveryKey,
-		"kdf_salt": bytes.Repeat([]byte{7}, 16), "kdf_params": map[string]any{"alg": "argon2id", "m": 65536, "t": 3, "p": 1},
-		"wrapped_key_password": []byte("wrapped-by-password"), "wrapped_key_recovery": []byte("wrapped-by-recovery"),
-	}
-}
-
-// doFrom sends from ip, so tests issuing many pairing calls stay under the per-IP limit.
-func (s *stack) doFrom(ip, method, path string, body any) *httptest.ResponseRecorder {
-	s.t.Helper()
-	b, err := json.Marshal(body)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = ip + ":1234"
-	w := httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
-	return w
-}
-
-func (s *stack) anyIP() string {
-	b := randomBytes(s.t, 3)
-	return fmt.Sprintf("10.%d.%d.%d", b[0], b[1], b[2])
-}
-
-type paired struct {
-	models.PairFinishResponse
-	authKey []byte
-}
-
-// pairFirst creates user0 through pairing.
-func (s *stack) pairFirst() (*account, paired) {
-	s.t.Helper()
-	a := &account{authKey: randomBytes(s.t, 32), recoveryKey: randomBytes(s.t, 32)}
-	code, _ := s.issue("", false)
-	d := s.device(code, s.h.Settings.CertFingerprint())
-	expect(s.t, d.sayHello(), http.StatusOK)
-	w := d.finish(bundle(a))
-	expect(s.t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](s.t, w)
-	a.token, a.userID = resp.Token, resp.User.UserID
-	return a, paired{resp, a.authKey}
-}
-
-func (s *stack) pairCount() int {
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pair_codes`).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n
-}
-
-func (s *stack) relogin(label string, secret, authKey []byte) *httptest.ResponseRecorder {
-	return s.do(http.MethodPost, "/users/login", "", map[string]any{"label": label, "device_secret": secret, "auth_key": authKey})
+	maps.Copy(body, extra)
+	return d.s.doFrom(d.s.anyIP(), http.MethodPost, "/pair/finish", "", body)
 }
 
 func TestIntegrationPairFirstDevice(t *testing.T) {
@@ -168,16 +91,16 @@ func TestIntegrationPairFirstDevice(t *testing.T) {
 		t.Error("code stored in clear")
 	}
 
-	d := s.device(strings.ToLower(code), s.h.Settings.CertFingerprint())
+	d := s.device(strings.ToLower(code), s.h.Settings.CertFingerprint)
 	expect(t, d.sayHello(), http.StatusOK)
 	if !d.serverProven() || d.hello.Label != "user0" || d.hello.HasKeys || d.hello.KDFSalt != nil {
 		t.Fatalf("hello = %+v, proven %v", d.hello, d.serverProven())
 	}
 	expect(t, d.finish(nil), http.StatusBadRequest)
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
-	w := d.finish(bundle(a))
+	a := newAccount(t, "")
+	w := d.finish(s.keyFields(a))
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
+	resp := decode[models.AuthResponse](t, w)
 	if len(resp.DeviceSecret) != 32 || resp.User.Label == nil || *resp.User.Label != "user0" || resp.User.Email != nil ||
 		string(resp.Keys.WrappedKeyRecovery) != "wrapped-by-recovery" {
 		t.Fatalf("finish = %+v", resp)
@@ -192,7 +115,7 @@ func TestIntegrationPairFirstDevice(t *testing.T) {
 	if s.pairCount() != 0 {
 		t.Error("code not consumed")
 	}
-	expect(t, d.finish(bundle(a)), http.StatusUnauthorized)
+	expect(t, d.finish(s.keyFields(a)), http.StatusUnauthorized)
 	expect(t, d.sayHello(), http.StatusUnauthorized)
 }
 
@@ -203,13 +126,13 @@ func TestIntegrationPairSecondDevice(t *testing.T) {
 	code, label := s.issue("user0", false)
 	d := s.device(code, "")
 	expect(t, d.sayHello(), http.StatusOK)
-	if !d.serverProven() || !d.hello.HasKeys || label != "user0" || !bytes.Equal(d.hello.KDFSalt, bytes.Repeat([]byte{7}, 16)) {
+	if !d.serverProven() || !d.hello.HasKeys || label != "user0" || !bytes.Equal(d.hello.KDFSalt, a.kdfSalt) {
 		t.Fatalf("hello = %+v", d.hello)
 	}
 	expect(t, d.finish(nil), http.StatusBadRequest)
 	w := d.finish(map[string]any{"auth_key": a.authKey})
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
+	resp := decode[models.AuthResponse](t, w)
 	if resp.User.UserID != a.userID || len(resp.DeviceSecret) != 32 {
 		t.Fatalf("second device = %+v", resp)
 	}
@@ -221,9 +144,7 @@ func TestIntegrationPairSecondDevice(t *testing.T) {
 func TestIntegrationPairWrongUserGetsNoSession(t *testing.T) {
 	s := newSelfHosted(t, "")
 	s.pairFirst()
-	code, _ := s.issue("user0", false)
-	d := s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
+	d := s.connect("user0")
 
 	var before int
 	s.db.QueryRow(`SELECT COUNT(*) FROM user_sessions`).Scan(&before)
@@ -242,24 +163,19 @@ func TestIntegrationPairWrongUserGetsNoSession(t *testing.T) {
 func TestIntegrationPairWithRecoveryKey(t *testing.T) {
 	s := newSelfHosted(t, "")
 	a, _ := s.pairFirst()
-	code, _ := s.issue("user0", false)
-	d := s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
+	d := s.connect("user0")
 	if len(d.hello.WrappedKeyRecovery) == 0 {
 		t.Error("hello has no wrapped_key_recovery for an account with keys")
 	}
 
 	newKey := randomBytes(t, 32)
-	reset := map[string]any{
-		"recovery_auth_key": randomBytes(t, 32), "auth_key": newKey, "kdf_salt": randomBytes(t, 16),
-		"kdf_params": map[string]any{"alg": "argon2id"}, "wrapped_key_password": []byte("new-wrap"),
-	}
+	reset := passwordKeys(t, newKey, map[string]any{"recovery_auth_key": randomBytes(t, 32)})
 	expect(t, d.finish(reset), http.StatusUnauthorized)
 	reset["recovery_auth_key"] = a.recoveryKey
 	w := d.finish(reset)
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
-	if string(resp.Keys.WrappedKeyPassword) != "new-wrap" {
+	resp := decode[models.AuthResponse](t, w)
+	if string(resp.Keys.WrappedKeyPassword) != "rewrapped" {
 		t.Errorf("keys = %+v", resp.Keys)
 	}
 	expect(t, s.relogin("user0", resp.DeviceSecret, a.authKey), http.StatusUnauthorized)
@@ -269,25 +185,14 @@ func TestIntegrationPairWithRecoveryKey(t *testing.T) {
 func TestIntegrationPairRecoverySignsOutOtherDevices(t *testing.T) {
 	s := newSelfHosted(t, "")
 	a, first := s.pairFirst()
-	code, _ := s.issue("user0", false)
-	d := s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
-	w := d.finish(map[string]any{"auth_key": a.authKey})
-	expect(t, w, http.StatusOK)
-	second := decode[models.PairFinishResponse](t, w)
+	second := s.pairAnother(a)
 
-	code, _ = s.issue("user0", false)
-	d = s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
 	newKey := randomBytes(t, 32)
-	w = d.finish(map[string]any{
-		"recovery_auth_key": a.recoveryKey, "auth_key": newKey, "kdf_salt": randomBytes(t, 16),
-		"kdf_params": map[string]any{"alg": "argon2id"}, "wrapped_key_password": []byte("new-wrap"),
-	})
+	w := s.connect("user0").finish(passwordKeys(t, newKey, map[string]any{"recovery_auth_key": a.recoveryKey}))
 	expect(t, w, http.StatusOK)
-	third := decode[models.PairFinishResponse](t, w)
+	third := decode[models.AuthResponse](t, w)
 
-	for _, old := range []models.PairFinishResponse{first.PairFinishResponse, second} {
+	for _, old := range []models.AuthResponse{first, second} {
 		expect(t, s.do(http.MethodGet, "/users/me", old.Token, nil), http.StatusUnauthorized)
 		expect(t, s.relogin("user0", old.DeviceSecret, newKey), http.StatusUnauthorized)
 	}
@@ -305,12 +210,12 @@ func TestIntegrationPairWrongProofBurnsCode(t *testing.T) {
 
 	d := s.device(code, "")
 	expect(t, d.sayHello(), http.StatusOK)
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
+	a := newAccount(t, "")
 	for range 5 {
 		w := d.finish(map[string]any{"client_proof": randomBytes(t, 32)})
 		expect(t, w, http.StatusUnauthorized)
 	}
-	expect(t, d.finish(bundle(a)), http.StatusUnauthorized)
+	expect(t, d.finish(s.keyFields(a)), http.StatusUnauthorized)
 	expect(t, d.sayHello(), http.StatusUnauthorized)
 }
 
@@ -328,8 +233,8 @@ func TestIntegrationPairExpiredAndReplacedCodes(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE pair_codes SET expires_at = NOW() - INTERVAL '1 second'`); err != nil {
 		t.Fatal(err)
 	}
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
-	w := d.finish(bundle(a))
+	a := newAccount(t, "")
+	w := d.finish(s.keyFields(a))
 	expect(t, w, http.StatusUnauthorized)
 	if !strings.Contains(w.Body.String(), "Invalid or expired code") {
 		t.Errorf("expired answer = %s", w.Body.String())
@@ -339,11 +244,8 @@ func TestIntegrationPairExpiredAndReplacedCodes(t *testing.T) {
 
 func TestIntegrationPairTargets(t *testing.T) {
 	s := newSelfHosted(t, "")
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "user3", false); err != handlers.ErrUnknownLabel {
+	if _, _, _, err := handlers.IssuePairCode(context.Background(), s.db, "user3", false); err != handlers.ErrUnknownLabel {
 		t.Errorf("unknown --user err = %v", err)
-	}
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "user0", true); err == nil {
-		t.Error("--user with --new-user accepted")
 	}
 	if _, label := s.issue("", true); label != "user0" {
 		t.Errorf("first --new-user label = %q", label)
@@ -355,8 +257,8 @@ func TestIntegrationPairTargets(t *testing.T) {
 	}
 	d := s.device(code, "")
 	expect(t, d.sayHello(), http.StatusOK)
-	b := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
-	expect(t, d.finish(bundle(b)), http.StatusOK)
+	b := newAccount(t, "")
+	expect(t, d.finish(s.keyFields(b)), http.StatusOK)
 	if _, label := s.issue("", true); label != "user2" {
 		t.Errorf("next label = %q", label)
 	}
@@ -375,7 +277,7 @@ func TestIntegrationPairNewUserSkipsPendingLabels(t *testing.T) {
 func TestIntegrationPairNewUserReissueReusesLabel(t *testing.T) {
 	s := newSelfHosted(t, "")
 	old, label := s.issue("", true)
-	if err := s.h.CancelPairCode(context.Background(), old); err != nil {
+	if err := handlers.CancelPairCode(context.Background(), s.db, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, again := s.issue("", true); again != label {
@@ -395,7 +297,7 @@ func TestIntegrationPairNewUserConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, label, _, err := s.h.IssuePairCode(context.Background(), "", true)
+			_, label, _, err := handlers.IssuePairCode(context.Background(), s.db, "", true)
 			if err != nil {
 				t.Error(err)
 			}
@@ -424,8 +326,8 @@ func TestIntegrationPairProofsBindFingerprint(t *testing.T) {
 	if mitm.serverProven() {
 		t.Error("server proof accepted under another fingerprint")
 	}
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
-	expect(t, mitm.finish(bundle(a)), http.StatusUnauthorized)
+	a := newAccount(t, "")
+	expect(t, mitm.finish(s.keyFields(a)), http.StatusUnauthorized)
 
 	real := s.device(code, strings.Repeat("11", 32))
 	real.appNonce = mitm.appNonce
@@ -433,21 +335,19 @@ func TestIntegrationPairProofsBindFingerprint(t *testing.T) {
 	if !real.serverProven() {
 		t.Error("server proof rejected under the served fingerprint")
 	}
-	expect(t, real.finish(bundle(a)), http.StatusOK)
+	expect(t, real.finish(s.keyFields(a)), http.StatusOK)
 }
 
 func TestIntegrationPairFinishIsAtomic(t *testing.T) {
 	s := newSelfHosted(t, "")
-	code, _ := s.issue("", false)
-	d := s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
+	d := s.connect("")
+	a := newAccount(t, "")
 
 	statuses := make(chan int, 20)
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
-			extra := bundle(a)
+			extra := s.keyFields(a)
 			if i%2 == 0 {
 				extra["client_proof"] = randomBytes(t, 32)
 			}
@@ -471,9 +371,7 @@ func TestIntegrationPairFinishIsAtomic(t *testing.T) {
 		t.Errorf("users = %d", users)
 	}
 
-	code, _ = s.issue("", false)
-	d = s.device(code, "")
-	expect(t, d.sayHello(), http.StatusOK)
+	d = s.connect("")
 	var wg2 sync.WaitGroup
 	for range 12 {
 		wg2.Go(func() { d.finish(map[string]any{"client_proof": randomBytes(t, 32)}) })
@@ -491,11 +389,13 @@ func TestIntegrationAccountSelfHostedRelogin(t *testing.T) {
 	a, first := s.pairFirst()
 
 	params := decode[models.LoginParamsResponse](t, s.do(http.MethodPost, "/users/login/params", "", map[string]string{"label": "user0"}))
-	if !bytes.Equal(params.KDFSalt, bytes.Repeat([]byte{7}, 16)) {
+	if !bytes.Equal(params.KDFSalt, a.kdfSalt) {
 		t.Errorf("params = %+v", params)
 	}
 	ghost := decode[models.LoginParamsResponse](t, s.do(http.MethodPost, "/users/login/params", "", map[string]string{"label": "user9"}))
-	if len(ghost.KDFSalt) != 16 {
+	mac := hmac.New(sha256.New, []byte("test-secret"))
+	mac.Write([]byte("kdf-salt:label:user9"))
+	if !bytes.Equal(ghost.KDFSalt, mac.Sum(nil)[:16]) {
 		t.Errorf("fake params = %+v", ghost)
 	}
 
@@ -519,25 +419,24 @@ func TestIntegrationAccountSelfHostedRelogin(t *testing.T) {
 
 func TestIntegrationAccountSelfHostedLoginRateLimitedPerDevice(t *testing.T) {
 	s := newSelfHosted(t, "")
+	login := func(ip string, secret []byte) *httptest.ResponseRecorder {
+		return s.doFrom(ip, http.MethodPost, "/users/login", "", map[string]any{"label": "user0", "device_secret": secret, "auth_key": randomBytes(t, 32)})
+	}
 	secret := randomBytes(t, 32)
 	for i := range 10 {
 		// Distinct IPs: only the label and device limit applies.
-		w := s.doFrom("10.0.0."+strconv.Itoa(i+1), http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": secret, "auth_key": randomBytes(t, 32)})
-		expect(t, w, http.StatusUnauthorized)
+		expect(t, login("10.0.0."+strconv.Itoa(i+1), secret), http.StatusUnauthorized)
 	}
-	expect(t, s.doFrom("10.0.1.1", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": secret, "auth_key": randomBytes(t, 32)}), http.StatusTooManyRequests)
+	expect(t, login("10.0.1.1", secret), http.StatusTooManyRequests)
 	// Another device secret is not locked out by those failures.
-	expect(t, s.doFrom("10.0.1.2", http.MethodPost, "/users/login", map[string]any{"label": "user0", "device_secret": randomBytes(t, 32), "auth_key": randomBytes(t, 32)}), http.StatusUnauthorized)
+	expect(t, login("10.0.1.2", randomBytes(t, 32)), http.StatusUnauthorized)
 }
 
 func TestIntegrationDeviceSelfHostedSessionsUncapped(t *testing.T) {
 	s := newSelfHosted(t, "")
 	a, _ := s.pairFirst()
 	for range 50 {
-		code, _ := s.issue("user0", false)
-		d := s.device(code, "")
-		expect(t, d.sayHello(), http.StatusOK)
-		expect(t, d.finish(map[string]any{"auth_key": a.authKey}), http.StatusOK)
+		s.pairAnother(a)
 	}
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM user_sessions`).Scan(&n)
@@ -549,7 +448,7 @@ func TestIntegrationDeviceSelfHostedSessionsUncapped(t *testing.T) {
 
 func TestIntegrationAccountSelfHostedHasNoEmailRoutes(t *testing.T) {
 	s := newSelfHosted(t, "")
-	for _, path := range []string{"/users/recover/start", "/users/recover/finish", "/users/register", "/users/erase/request"} {
+	for _, path := range []string{"/users/recover/start", "/users/recover/finish", "/users/register", "/users/register/start", "/users/erase/request", "/users/erase/confirm"} {
 		expect(t, s.do(http.MethodPost, path, "", map[string]any{}), http.StatusNotFound)
 	}
 }
@@ -558,7 +457,4 @@ func TestIntegrationPairNotServedInCloud(t *testing.T) {
 	s := newStack(t, 0)
 	expect(t, s.do(http.MethodPost, "/pair/hello", "", map[string]any{"lookup": "x", "app_nonce": randomBytes(t, 32)}), http.StatusNotFound)
 	expect(t, s.do(http.MethodPost, "/pair/finish", "", map[string]any{}), http.StatusNotFound)
-	if _, _, _, err := s.h.IssuePairCode(context.Background(), "", false); err != handlers.ErrNotSelfHosted {
-		t.Errorf("cloud IssuePairCode err = %v", err)
-	}
 }

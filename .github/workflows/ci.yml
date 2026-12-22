@@ -79,7 +79,7 @@ jobs:
       - name: Every integration test belongs to a sector
         run: |
           orphans=$(go test -list '.*' ./src/test | grep '^Test' \
-            | grep -vE '^Test(Integration(Account|Device|Pair|Notice|Record|Attachment|Platform)|ApplyMigrationScript)' || true)
+            | grep -vE '^TestIntegration(Account|Device|Pair|Notice|Record|Attachment|Platform)' || true)
           if [ -n "$orphans" ]; then
             echo "$orphans"
             echo "::error::Integration tests without a sector prefix."
@@ -180,10 +180,6 @@ jobs:
       - name: Integration · Platform
         if: ${{ !cancelled() }}
         run: $GO_TEST -run '^TestIntegrationPlatform' -coverprofile=coverage/integration-platform.out ./src/test
-
-      - name: Integration · Migration scripts
-        if: ${{ !cancelled() }}
-        run: $GO_TEST -run '^TestApplyMigrationScript' -coverprofile=coverage/integration-migrations.out ./src/test
 
       - name: Coverage
         if: ${{ !cancelled() }}

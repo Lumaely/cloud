@@ -53,7 +53,7 @@ paths:
   /users/register/start:
     post:
       operationId: registerStart
-      description: Cloud mode only. 202 also for an address that already has an account, which gets an "already have an account" notice with no code; a new address gets a 6-digit code valid 15 minutes. Within 60 s of the last one, or past 10 codes sent to the address in 24 hours, sends nothing and keeps that code.
+      description: Cloud mode only. Emails a sign-up code; 202 also for an address that already has an account. Rules in API.md "Accounts".
       security: []
       requestBody:
         required: true
@@ -73,7 +73,7 @@ paths:
   /users/register:
     post:
       operationId: register
-      description: Cloud mode only. Requires the emailed sign-up code (401 when missing, wrong or expired; 5 wrong codes burn it).
+      description: Cloud mode only. Requires the code emailed by registerStart; 401 when missing, wrong or expired.
       security: []
       requestBody:
         required: true
@@ -84,10 +84,10 @@ paths:
                 - $ref: "#/components/schemas/KeyMaterial"
                 - $ref: "#/components/schemas/RecoveryMaterial"
                 - type: object
-                  required: [email, auth_key]
+                  required: [email, code, auth_key]
                   properties:
                     email: { type: string, format: email }
-                    code: { type: string, description: Cloud mode only. }
+                    code: { type: string }
                     auth_key: { $ref: "#/components/schemas/Key32" }
                     device: { $ref: "#/components/schemas/Device" }
       responses:
@@ -135,7 +135,7 @@ paths:
   /users/login:
     post:
       operationId: login
-      description: Self-hosted mode takes a label and the device secret from pairing, 10 per minute per label, and gives that device's session a new token.
+      description: Self-hosted mode takes a label and the device secret from pairing, 10 per minute per label and device secret, and gives that device's session a new token.
       security: []
       requestBody:
         required: true
@@ -221,7 +221,7 @@ paths:
   /users/erase/request:
     post:
       operationId: eraseRequest
-      description: Cloud mode only. 202 always, also for an unknown address or a failed email, so the answer never reveals an account. Emails a 6-digit code valid 15 minutes in the background when the account exists. Within 60 s of the last sent code, or past 10 codes sent in 24 hours, sends nothing and keeps that code. When no email arrives, retry after 60 s.
+      description: Cloud mode only. Emails an erase code; 202 always, so the answer never reveals an account. Rules in API.md "Accounts".
       security: []
       requestBody:
         required: true

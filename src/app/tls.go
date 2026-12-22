@@ -16,26 +16,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"time"
 )
 
 // Apps pin the fingerprint at pairing, so the certificate is never rotated automatically.
 const certValidity = 20 * 365 * 24 * time.Hour
 
-var servedCert atomic.Pointer[tls.Certificate]
-
-func setServedCert(c *tls.Certificate) { servedCert.Store(c) }
-
-// certFingerprint is the hex SHA-256 of the served leaf certificate, or "" without local HTTPS.
-func certFingerprint() string {
-	c := servedCert.Load()
-	if c == nil {
-		return ""
-	}
-	return fingerprint(*c)
-}
-
+// fingerprint is the hex SHA-256 of the leaf certificate.
 func fingerprint(c tls.Certificate) string {
 	sum := sha256.Sum256(c.Certificate[0])
 	return hex.EncodeToString(sum[:])

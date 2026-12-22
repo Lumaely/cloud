@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"cloud/src/middleware"
 	"cloud/src/models"
 	"net/http"
 
@@ -18,7 +17,7 @@ func (h *Handler) SendFeedback(c *gin.Context) {
 
 	var userID *string
 	if header := c.GetHeader("Authorization"); header != "" {
-		id, _, err := middleware.LookupSession(c.Request.Context(), h.DB, h.Auth, header)
+		id, _, err := h.Auth.LookupSession(c.Request.Context(), header)
 		if err == nil {
 			userID = &id
 		}
@@ -29,7 +28,7 @@ func (h *Handler) SendFeedback(c *gin.Context) {
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''))
 	`, userID, req.Message, normalizeEmail(req.ContactEmail), req.AppVersion, req.Platform)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.Status(http.StatusCreated)

@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"cloud/src/models"
@@ -16,12 +16,10 @@ import (
 )
 
 const (
-	defaultPageSize = 200
-	maxPageSize     = 500
-	keyLength       = 32
-	kdfSaltLength   = 16
-	maxWrappedKey   = 1024
-	maxBlobBytes    = 256 * 1024
+	keyLength     = 32
+	kdfSaltLength = 16
+	maxWrappedKey = 1024
+	maxBlobBytes  = 256 * 1024
 )
 
 type queryer interface {
@@ -39,45 +37,16 @@ func nextSeq(ctx context.Context, tx *sql.Tx, userID string) (int64, error) {
 	return seq, err
 }
 
-type pageRequest struct {
-	cursor int64
-	limit  int
-}
-
-func parsePage(c *gin.Context) (pageRequest, error) {
-	p := pageRequest{limit: defaultPageSize}
-	if v := c.Query("cursor"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
-			return p, errors.New("cursor must be a non-negative integer")
-		}
-		p.cursor = n
+func (h *Handler) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	if v := c.Query("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > maxPageSize {
-			return p, errors.New("limit must be between 1 and 500")
-		}
-		p.limit = n
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
 	}
-	return p, nil
-}
-
-// pageMeta fills everything but Items; items holds up to limit+1 rows to detect more pages.
-func pageMeta[T any](ctx context.Context, q queryer, table, userID string, p pageRequest, items []T, seqOf func(T) int64) (models.Page[T], error) {
-	page := models.Page[T]{Items: items, NextCursor: p.cursor}
-	if len(items) > p.limit {
-		page.Items = items[:p.limit]
-		page.HasMore = true
-	}
-	if n := len(page.Items); n > 0 {
-		page.NextCursor = seqOf(page.Items[n-1])
-	}
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+table+` WHERE user_id = $1 AND seq > $2`, userID, p.cursor).Scan(&page.Total); err != nil {
-		return page, err
-	}
-	err := q.QueryRowContext(ctx, `SELECT diary_epoch FROM users WHERE user_id = $1`, userID).Scan(&page.DiaryEpoch)
-	return page, err
+	return tx.Commit()
 }
 
 // canonicalUUID accepts every form uuid.Parse does (urn:uuid:, braces) and returns the one Postgres reads.
@@ -105,7 +74,7 @@ func validateKeyMaterial(k models.KeyMaterial) error {
 		return errors.New("kdf_salt must be 16 bytes")
 	}
 	var params map[string]any
-	if err := json.Unmarshal(k.KDFParams, &params); err != nil {
+	if err := json.Unmarshal(k.KDFParams, &params); err != nil || params == nil {
 		return errors.New("kdf_params must be a JSON object")
 	}
 	return validateWrapped("wrapped_key_password", k.WrappedKeyPassword)
@@ -129,6 +98,8 @@ func badRequest(c *gin.Context, err error) {
 	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 }
 
-func serverError(c *gin.Context, msg string) {
-	c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+// serverError logs the cause and hides it from the client.
+func serverError(c *gin.Context, err error) {
+	log.Printf("%s %s failed: %v", c.Request.Method, c.FullPath(), err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal error"})
 }

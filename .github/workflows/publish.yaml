@@ -33,6 +33,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # main: latest + sha, so installs work before the first release; vX.Y.Z: X.Y.Z and X.Y.
+      # The sha outranks latest (200) but not semver (900): /health reports which build runs.
       - name: Compute Tags
         id: meta
         uses: docker/metadata-action@v5
@@ -41,7 +42,7 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=sha
+            type=sha,priority=250
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
@@ -53,6 +54,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -2,10 +2,10 @@
 package app
 
 import (
+	"cloud/src/db/migrations"
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
@@ -37,7 +37,7 @@ func run(args []string, version string, out io.Writer) error {
 		return serve(version)
 	case "migrate":
 		_ = godotenv.Load()
-		return migrateCommand(context.Background(), args[1:], out)
+		return MigrateCommand(context.Background(), args[1:], out)
 	case "pair":
 		return pairCommand(args[1:], version, out)
 	case "devices":
@@ -62,7 +62,7 @@ func serve(version string) error {
 	}
 	defer db.Close()
 
-	if err := Migrate(db, cfg.MigrationsDir); err != nil {
+	if err := Migrate(db, migrations.FS); err != nil {
 		return fmt.Errorf("database migration failed: %w", err)
 	}
 
@@ -83,65 +83,49 @@ func serve(version string) error {
 		return err
 	}
 
-	authService := services.NewAuthService()
-	h := handlers.NewHandler(db, authService, storage, mailer, emails, handlers.Settings{
-		Version:         version,
-		Mode:            cfg.Mode,
-		StorageQuota:    cfg.StorageQuota,
-		ServerSecret:    serverSecret(cfg.ServerSecret),
-		CertFingerprint: certFingerprint,
-	})
-
-	router, err := NewRouter(h, db, authService, cfg.TrustedProxies)
-	if err != nil {
-		return err
+	settings := handlers.Settings{
+		Version:      version,
+		Mode:         cfg.Mode,
+		StorageQuota: cfg.StorageQuota,
+		ServerSecret: serverSecret(cfg.ServerSecret),
 	}
 	addr, useTLS := cfg.listenAddr()
-	srv := &http.Server{Addr: addr, Handler: router}
+	srv := &http.Server{Addr: addr}
+	listen := srv.ListenAndServe
 	if useTLS {
 		cert, err := loadOrCreateCert(cfg.DataDir)
 		if err != nil {
 			return fmt.Errorf("local TLS certificate: %w", err)
 		}
-		setServedCert(&cert)
 		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, certFingerprint())
+		listen = func() error { return srv.ListenAndServeTLS("", "") }
+		settings.CertFingerprint = fingerprint(cert)
+		log.Printf("serving HTTPS on %s, certificate fingerprint %s", addr, settings.CertFingerprint)
 	}
-	pruneCtx, stopPrune := context.WithCancel(context.Background())
-	pruned := make(chan struct{})
-	go func() {
-		defer close(pruned)
-		// Self-hosted serves no email routes, so it never stores email codes.
-		if cfg.Mode == handlers.ModeCloud {
-			handlers.PruneEmailCodesEvery(pruneCtx, db, pruneInterval)
-		}
-	}()
+
+	h := handlers.NewHandler(db, services.NewAuthService(db), storage, mailer, emails, settings)
+	if srv.Handler, err = NewRouter(h, cfg.TrustedProxies); err != nil {
+		return err
+	}
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
+	// Self-hosted serves no email routes, so it never stores email codes.
+	if cfg.Mode == handlers.ModeCloud {
+		go handlers.PruneEmailCodesEvery(sigCtx, db, pruneInterval)
+	}
 	served := make(chan error, 1)
-	go func() {
-		if useTLS {
-			served <- srv.ListenAndServeTLS("", "")
-		} else {
-			served <- srv.ListenAndServe()
-		}
-	}()
+	go func() { served <- listen() }()
 
 	select {
 	case err := <-served:
-		stopPrune()
-		<-pruned
 		return err
 	case <-sigCtx.Done():
 	}
 	log.Println("shutting down")
 	ctx, cancel = context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	stopPrune()
-	err = Shutdown(ctx, srv, h.WaitNotices)
-	<-pruned
-	return err
+	return Shutdown(ctx, srv, h.WaitNotices)
 }
 
 const (
@@ -174,26 +158,5 @@ func serverSecret(configured string) []byte {
 		return []byte(configured)
 	}
 	log.Println("SERVER_SECRET is not set; using a random one for this run")
-	b := make([]byte, 32)
-	rand.Read(b)
-	return b
-}
-
-// Migrate applies every pending migration; the server calls it before accepting requests.
-func Migrate(db *sql.DB, dir string) error {
-	p, err := newMigrator(db, dir)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	results, err := p.Up(ctx)
-	for _, r := range withPartial(results, err) {
-		if r.Error != nil {
-			log.Printf("migration %s failed: %v", r.Source.Path, r.Error)
-		} else {
-			log.Printf("migration %s applied", r.Source.Path)
-		}
-	}
-	return err
+	return services.RandomBytes(32)
 }
