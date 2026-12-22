@@ -9,21 +9,6 @@ import (
 	"testing"
 )
 
-func (s *stack) upload(token, path, content string) *httptest.ResponseRecorder {
-	s.t.Helper()
-	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(content))
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
-	return w
-}
-
-func (s *stack) used(token string) int64 {
-	s.t.Helper()
-	return decode[models.StorageUsage](s.t, s.do(http.MethodGet, "/users/me/storage", token, nil)).UsedBytes
-}
-
 func TestIntegrationAttachmentLifecycle(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("files@test.local")
@@ -42,10 +27,8 @@ func TestIntegrationAttachmentLifecycle(t *testing.T) {
 		t.Errorf("download = %q %q", w.Body.String(), w.Header().Get("Content-Type"))
 	}
 	req := httptest.NewRequest(http.MethodGet, "/attachments/"+id, nil)
-	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Range", "bytes=1-2")
-	w = httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
+	w = s.send(req, a.token)
 	expect(t, w, http.StatusPartialContent)
 	if w.Body.String() != "el" {
 		t.Errorf("range = %q", w.Body.String())
@@ -91,12 +74,8 @@ func TestIntegrationAttachmentValidation(t *testing.T) {
 	expect(t, s.upload(a.token, "/attachments/"+strings.ToUpper(uuidV7(t)), "x"), http.StatusBadRequest)
 	expect(t, s.upload(a.token, "/attachments/"+uuidV7(t), ""), http.StatusBadRequest)
 
-	req := httptest.NewRequest(http.MethodPut, "/attachments/"+uuidV7(t), io.NopCloser(strings.NewReader("x")))
-	req.ContentLength = -1
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	w := httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
-	expect(t, w, http.StatusLengthRequired)
+	unsized := io.NopCloser(strings.NewReader("x"))
+	expect(t, s.do(http.MethodPut, "/attachments/"+uuidV7(t), a.token, unsized), http.StatusLengthRequired)
 
 	id := uuidV7(t)
 	expect(t, s.upload(a.token, "/attachments/"+id, "1"), http.StatusCreated)

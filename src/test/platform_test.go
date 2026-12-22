@@ -3,6 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -66,5 +67,30 @@ func TestIntegrationPlatformFailedMigrationRollsBack(t *testing.T) {
 	}
 	if !alpha || beta {
 		t.Errorf("alpha kept = %v, beta kept = %v; want true, false", alpha, beta)
+	}
+}
+
+func TestIntegrationPlatformFeedback(t *testing.T) {
+	s := newStack(t, 0)
+	a := s.register("fb@test.local")
+
+	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{"message": "hi", "platform": "ios"}), http.StatusCreated)
+	expect(t, s.do(http.MethodPost, "/feedback", a.token, map[string]any{"message": "from me", "contact_email": "Me@Test.local"}), http.StatusCreated)
+	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{}), http.StatusBadRequest)
+	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{"message": "x", "contact_email": "nope"}), http.StatusBadRequest)
+
+	var linked int
+	var contact string
+	err := s.db.QueryRow(`SELECT count(*) FILTER (WHERE user_id = $1), max(contact_email) FROM feedback`, a.userID).Scan(&linked, &contact)
+	if err != nil || linked != 1 || contact != "me@test.local" {
+		t.Errorf("feedback rows: linked=%d contact=%q err=%v", linked, contact, err)
+	}
+}
+
+func TestIntegrationPlatformHealth(t *testing.T) {
+	s := newStack(t, 0)
+	got := decode[map[string]string](t, s.do(http.MethodGet, "/health", "", nil))
+	if got["version"] != "test" || got["mode"] != handlers.ModeCloud {
+		t.Errorf("health = %v", got)
 	}
 }

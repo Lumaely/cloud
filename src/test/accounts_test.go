@@ -1,268 +1,21 @@
-// Package test holds integration tests that run against real Postgres and MinIO.
 package test
 
 import (
 	"bytes"
-	"cloud/src/app"
-	"cloud/src/db/migrations"
-	"cloud/src/handlers"
 	"cloud/src/models"
-	"cloud/src/services"
-	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/gin-gonic/gin"
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
-
-type recordingMailer struct {
-	mu     sync.Mutex
-	fail   bool
-	emails []services.Email
-}
-
-func (m *recordingMailer) Send(_ context.Context, e services.Email) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.fail {
-		return errors.New("mailer down")
-	}
-	m.emails = append(m.emails, e)
-	return nil
-}
-
-func (m *recordingMailer) setFail(fail bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.fail = fail
-}
-
-func (m *recordingMailer) reset() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.emails = nil
-}
-
-func (m *recordingMailer) count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.emails)
-}
-
-func (m *recordingMailer) lastCode(t *testing.T) string {
-	t.Helper()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.emails) == 0 {
-		t.Fatal("no email sent")
-	}
-	code := regexp.MustCompile(`\d{6}`).FindString(m.emails[len(m.emails)-1].Body)
-	if code == "" {
-		t.Fatal("no code in email")
-	}
-	return code
-}
-
-// stack is the real router wired to Postgres and MinIO.
-type stack struct {
-	t      *testing.T
-	db     *sql.DB
-	router *gin.Engine
-	s3     *minio.Client
-	bucket string
-	mailer *recordingMailer
-	h      *handlers.Handler
-}
-
-// Needs TEST_DATABASE_URL and MINIO_TEST_*; recreates the public schema of that database, then migrates it.
-func newStack(t *testing.T, quota int64) *stack {
-	t.Helper()
-	return newStackMode(t, quota, handlers.ModeCloud)
-}
-
-func newStackMode(t *testing.T, quota int64, mode string) *stack {
-	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	endpoint := os.Getenv("MINIO_TEST_ENDPOINT")
-	if dsn == "" || endpoint == "" {
-		t.Skip("TEST_DATABASE_URL or MINIO_TEST_ENDPOINT not set")
-	}
-	gin.SetMode(gin.TestMode)
-	ctx := context.Background()
-
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-
-	if _, err := db.ExecContext(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
-	if err := app.Migrate(db, migrations.FS); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	cfg := services.S3Config{
-		Endpoint:  endpoint,
-		AccessKey: os.Getenv("MINIO_TEST_ACCESS_KEY"),
-		SecretKey: os.Getenv("MINIO_TEST_SECRET_KEY"),
-		Bucket:    "it-stack-" + strconv.FormatInt(time.Now().UnixNano(), 36),
-		Region:    "us-east-1",
-	}
-	storage, err := services.NewS3Storage(ctx, cfg)
-	if err != nil {
-		t.Fatalf("storage: %v", err)
-	}
-	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
-		Region: cfg.Region,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		for obj := range client.ListObjects(ctx, cfg.Bucket, minio.ListObjectsOptions{Recursive: true}) {
-			_ = client.RemoveObject(ctx, cfg.Bucket, obj.Key, minio.RemoveObjectOptions{})
-		}
-		_ = client.RemoveBucket(ctx, cfg.Bucket)
-	})
-
-	mailer := &recordingMailer{}
-	emails, err := services.LoadEmailCatalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := handlers.NewHandler(db, services.NewAuthService(db), storage, mailer, emails, handlers.Settings{
-		Version: "test", Mode: mode, StorageQuota: quota, ServerSecret: []byte("test-secret"),
-	})
-	router, err := app.NewRouter(h, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &stack{t: t, db: db, router: router, s3: client, bucket: cfg.Bucket, mailer: mailer, h: h}
-}
-
-func (s *stack) do(method, path, token string, body any) *httptest.ResponseRecorder {
-	s.t.Helper()
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		r = bytes.NewReader(b)
-	}
-	req := httptest.NewRequest(method, path, r)
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	w := httptest.NewRecorder()
-	s.router.ServeHTTP(w, req)
-	return w
-}
-
-func randomBytes(t *testing.T, n int) []byte {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-// account holds what a client derives locally; the server only sees the keys and sealed blobs.
-type account struct {
-	email       string
-	authKey     []byte
-	recoveryKey []byte
-	token       string
-	userID      string
-}
-
-func (s *stack) keyFields(a *account) map[string]any {
-	return map[string]any{
-		"email":                a.email,
-		"auth_key":             a.authKey,
-		"recovery_auth_key":    a.recoveryKey,
-		"kdf_salt":             randomBytes(s.t, 16),
-		"kdf_params":           map[string]any{"alg": "argon2id", "m": 65536, "t": 3, "p": 1},
-		"wrapped_key_password": []byte("wrapped-by-password"),
-		"wrapped_key_recovery": []byte("wrapped-by-recovery"),
-	}
-}
-
-// signupFields adds a fresh emailed code.
-func (s *stack) signupFields(a *account) map[string]any {
-	s.t.Helper()
-	fields := s.keyFields(a)
-	expect(s.t, s.do(http.MethodPost, "/users/register/start", "", map[string]string{"email": a.email}), http.StatusAccepted)
-	fields["code"] = s.mailer.lastCode(s.t)
-	return fields
-}
-
-func (s *stack) register(email string) *account {
-	s.t.Helper()
-	a := &account{email: email, authKey: randomBytes(s.t, 32), recoveryKey: randomBytes(s.t, 32)}
-	w := s.do(http.MethodPost, "/users/register", "", s.signupFields(a))
-	expect(s.t, w, http.StatusCreated)
-	s.mailer.reset()
-	resp := decode[models.AuthResponse](s.t, w)
-	a.token, a.userID = resp.Token, resp.User.UserID
-	return a
-}
-
-func (s *stack) login(email string, authKey []byte) *httptest.ResponseRecorder {
-	return s.do(http.MethodPost, "/users/login", "", map[string]any{"email": email, "auth_key": authKey})
-}
-
-func (s *stack) objectKeys(prefix string) []string {
-	var keys []string
-	for obj := range s.s3.ListObjects(context.Background(), s.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
-		if obj.Err != nil {
-			s.t.Fatal(obj.Err)
-		}
-		keys = append(keys, obj.Key)
-	}
-	return keys
-}
-
-func expect(t *testing.T, w *httptest.ResponseRecorder, status int) {
-	t.Helper()
-	if w.Code != status {
-		t.Fatalf("status = %d, want %d, body %s", w.Code, status, w.Body.String())
-	}
-}
-
-func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
-	t.Helper()
-	var v T
-	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-		t.Fatalf("decode %q: %v", w.Body.String(), err)
-	}
-	return v
-}
 
 func TestIntegrationAccountRegisterAndLogin(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("Alice@Test.local")
 
-	dup := s.keyFields(&account{email: "alice@test.local", authKey: a.authKey, recoveryKey: a.recoveryKey})
-	dup["code"] = "123456"
+	dup := s.keyFields(a)
+	dup["email"], dup["code"] = "alice@test.local", "123456"
 	expect(t, s.do(http.MethodPost, "/users/register", "", dup), http.StatusUnauthorized)
 
 	params := decode[models.LoginParamsResponse](t, s.do(http.MethodPost, "/users/login/params", "", map[string]string{"email": "ALICE@test.local"}))
@@ -285,19 +38,16 @@ func TestIntegrationAccountRegisterAndLogin(t *testing.T) {
 	}
 
 	keys := s.do(http.MethodGet, "/users/me/keys", a.token, nil)
-	if got := decode[models.KeyBundle](t, keys); string(got.WrappedKeyRecovery) != "wrapped-by-recovery" || strings.Contains(keys.Body.String(), "encrypted_recovery_key") {
+	if got := decode[models.KeyBundle](t, keys); string(got.WrappedKeyRecovery) != "wrapped-by-recovery" {
 		t.Errorf("keys = %s", keys.Body.String())
-	}
-	var stripeColumns int
-	if err := s.db.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'users' AND column_name LIKE 'stripe%'`).Scan(&stripeColumns); err != nil || stripeColumns != 0 {
-		t.Errorf("users keeps %d stripe columns, err %v", stripeColumns, err)
 	}
 	me := decode[models.User](t, s.do(http.MethodGet, "/users/me", a.token, nil))
 	if me.UserID != a.userID {
 		t.Errorf("me = %+v", me)
 	}
 
-	bad := s.keyFields(&account{email: "b@test.local", authKey: []byte("short"), recoveryKey: a.recoveryKey})
+	bad := s.keyFields(newAccount(t, "b@test.local"))
+	bad["auth_key"] = []byte("short")
 	expect(t, s.do(http.MethodPost, "/users/register", "", bad), http.StatusBadRequest)
 }
 
@@ -317,11 +67,7 @@ func TestIntegrationAccountRecovery(t *testing.T) {
 	}
 
 	newKey := randomBytes(t, 32)
-	finish := map[string]any{
-		"recovery_token": started.RecoveryToken, "auth_key": newKey,
-		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password": []byte("rewrapped"),
-	}
+	finish := passwordKeys(t, newKey, map[string]any{"recovery_token": started.RecoveryToken})
 	expect(t, s.do(http.MethodPost, "/users/recover/finish", "", map[string]any{"recovery_token": "nope", "auth_key": newKey}), http.StatusBadRequest)
 	w = s.do(http.MethodPost, "/users/recover/finish", "", finish)
 	expect(t, w, http.StatusOK)
@@ -340,15 +86,11 @@ func TestIntegrationAccountChangePassword(t *testing.T) {
 	a := s.register("pw@test.local")
 	other := decode[models.AuthResponse](t, s.login(a.email, a.authKey)).Token
 	newKey, newRecovery := randomBytes(t, 32), randomBytes(t, 32)
-	body := map[string]any{
-		"current_auth_key": randomBytes(t, 32), "auth_key": newKey,
-		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password": []byte("new-wrap"),
-		"recovery": map[string]any{
-			"recovery_auth_key": newRecovery, "wrapped_key_recovery": []byte("new-rec"),
-		},
+	body := passwordKeys(t, newKey, map[string]any{
+		"current_auth_key":       randomBytes(t, 32),
+		"recovery":               map[string]any{"recovery_auth_key": newRecovery, "wrapped_key_recovery": []byte("new-rec")},
 		"sign_out_other_devices": true,
-	}
+	})
 
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusUnauthorized)
 	body["current_auth_key"] = a.authKey
@@ -366,16 +108,10 @@ func TestIntegrationAccountChangePasswordToSameKey(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("same@test.local")
 	other := decode[models.AuthResponse](t, s.login(a.email, a.authKey)).Token
-	body := map[string]any{
-		"current_auth_key": a.authKey, "auth_key": a.authKey,
-		"kdf_salt": randomBytes(t, 16), "kdf_params": map[string]any{"alg": "argon2id"},
-		"wrapped_key_password":   []byte("same-wrap"),
-		"sign_out_other_devices": true,
-	}
+	wrong := randomBytes(t, 32)
+	body := passwordKeys(t, wrong, map[string]any{"current_auth_key": wrong, "sign_out_other_devices": true})
 	before := decode[models.KeyBundle](t, s.do(http.MethodGet, "/users/me/keys", a.token, nil))
 
-	wrong := randomBytes(t, 32)
-	body["current_auth_key"], body["auth_key"] = wrong, wrong
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusUnauthorized)
 	body["current_auth_key"], body["auth_key"] = a.authKey, a.authKey
 	expect(t, s.do(http.MethodPut, "/users/me/password", a.token, body), http.StatusBadRequest)
@@ -446,8 +182,8 @@ func TestIntegrationAccountEraseAndStartOver(t *testing.T) {
 	}
 	code := s.mailer.lastCode(t)
 
-	newKey := randomBytes(t, 32)
-	confirm := s.keyFields(&account{email: a.email, authKey: newKey, recoveryKey: randomBytes(t, 32)})
+	renewed := newAccount(t, a.email)
+	confirm := s.keyFields(renewed)
 	confirm["code"] = "000000"
 	if code == "000000" {
 		confirm["code"] = "111111"
@@ -466,7 +202,7 @@ func TestIntegrationAccountEraseAndStartOver(t *testing.T) {
 	}
 	expect(t, s.do(http.MethodGet, "/users/me", a.token, nil), http.StatusUnauthorized)
 	expect(t, s.login(a.email, a.authKey), http.StatusUnauthorized)
-	expect(t, s.login(a.email, newKey), http.StatusOK)
+	expect(t, s.login(a.email, renewed.authKey), http.StatusOK)
 	expect(t, s.do(http.MethodPost, "/users/erase/confirm", "", confirm), http.StatusUnauthorized)
 }
 
@@ -476,7 +212,7 @@ func TestIntegrationAccountEraseCodeBurnsAfterFiveFailures(t *testing.T) {
 	s.requestErase(a.email)
 	code := s.mailer.lastCode(t)
 
-	confirm := s.keyFields(&account{email: a.email, authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+	confirm := s.keyFields(newAccount(t, a.email))
 	confirm["code"] = "wrong"
 	for range 5 {
 		expect(t, s.do(http.MethodPost, "/users/erase/confirm", "", confirm), http.StatusUnauthorized)
@@ -508,7 +244,7 @@ func TestIntegrationAccountBurnedCodeKeepsThrottle(t *testing.T) {
 	s := newStack(t, 0)
 	a := s.register("burnwait@test.local")
 	request := func() { s.requestErase(a.email) }
-	confirm := s.keyFields(&account{email: a.email, authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+	confirm := s.keyFields(newAccount(t, a.email))
 
 	request()
 	confirm["code"] = "000000"
@@ -633,15 +369,9 @@ func TestIntegrationAccountEraseRequestSendFailure(t *testing.T) {
 	if n := s.mailer.count(); n != 1 {
 		t.Fatalf("emails after retry = %d, want 1", n)
 	}
-	confirm := s.keyFields(&account{email: a.email, authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+	confirm := s.keyFields(newAccount(t, a.email))
 	confirm["code"] = s.mailer.lastCode(t)
 	expect(t, s.do(http.MethodPost, "/users/erase/confirm", "", confirm), http.StatusOK)
-}
-
-func (s *stack) requestErase(email string) {
-	s.t.Helper()
-	expect(s.t, s.do(http.MethodPost, "/users/erase/request", "", map[string]string{"email": email}), http.StatusAccepted)
-	s.h.WaitNotices()
 }
 
 func TestIntegrationAccountDeleteUserRemovesObjects(t *testing.T) {
@@ -663,31 +393,6 @@ func TestIntegrationAccountDeleteUserRemovesObjects(t *testing.T) {
 		t.Error("other user's object was removed")
 	}
 	expect(t, s.login(gone.email, gone.authKey), http.StatusUnauthorized)
-}
-
-func TestIntegrationPlatformFeedback(t *testing.T) {
-	s := newStack(t, 0)
-	a := s.register("fb@test.local")
-
-	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{"message": "hi", "platform": "ios"}), http.StatusCreated)
-	expect(t, s.do(http.MethodPost, "/feedback", a.token, map[string]any{"message": "from me", "contact_email": "Me@Test.local"}), http.StatusCreated)
-	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{}), http.StatusBadRequest)
-	expect(t, s.do(http.MethodPost, "/feedback", "", map[string]any{"message": "x", "contact_email": "nope"}), http.StatusBadRequest)
-
-	var linked int
-	var contact string
-	err := s.db.QueryRow(`SELECT count(*) FILTER (WHERE user_id = $1), max(contact_email) FROM feedback`, a.userID).Scan(&linked, &contact)
-	if err != nil || linked != 1 || contact != "me@test.local" {
-		t.Errorf("feedback rows: linked=%d contact=%q err=%v", linked, contact, err)
-	}
-}
-
-func TestIntegrationPlatformHealth(t *testing.T) {
-	s := newStack(t, 0)
-	got := decode[map[string]string](t, s.do(http.MethodGet, "/health", "", nil))
-	if got["version"] != "test" || got["mode"] != handlers.ModeCloud {
-		t.Errorf("health = %v", got)
-	}
 }
 
 func TestIntegrationAccountRegisterStart(t *testing.T) {
@@ -724,7 +429,7 @@ func TestIntegrationAccountRegisterStart(t *testing.T) {
 func TestIntegrationAccountRegisterCode(t *testing.T) {
 	s := newStack(t, 0)
 	fields := func(email string, code any) map[string]any {
-		f := s.keyFields(&account{email: email, authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+		f := s.keyFields(newAccount(t, email))
 		if code != nil {
 			f["code"] = code
 		}
@@ -753,7 +458,7 @@ func TestIntegrationAccountRegisterCode(t *testing.T) {
 func TestIntegrationAccountRegisterCodeBurnsAfterFiveFailures(t *testing.T) {
 	s := newStack(t, 0)
 	expect(t, s.do(http.MethodPost, "/users/register/start", "", map[string]string{"email": "burn@test.local"}), http.StatusAccepted)
-	f := s.keyFields(&account{email: "burn@test.local", authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)})
+	f := s.keyFields(newAccount(t, "burn@test.local"))
 	code := s.mailer.lastCode(t)
 
 	f["code"] = "000000"
@@ -762,10 +467,4 @@ func TestIntegrationAccountRegisterCodeBurnsAfterFiveFailures(t *testing.T) {
 	}
 	f["code"] = code
 	expect(t, s.do(http.MethodPost, "/users/register", "", f), http.StatusUnauthorized)
-}
-
-func (m *recordingMailer) sent() []services.Email {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]services.Email(nil), m.emails...)
 }

@@ -10,24 +10,13 @@ import (
 
 	"cloud/src/app"
 	"cloud/src/handlers"
-	"cloud/src/models"
 )
-
-func (s *stack) pairAnother(a *account, label string) paired {
-	s.t.Helper()
-	code, _ := s.issue(label, false)
-	d := s.device(code, s.h.Settings.CertFingerprint)
-	expect(s.t, d.sayHello(), http.StatusOK)
-	w := d.finish(map[string]any{"auth_key": a.authKey, "device": map[string]string{"name": "Work laptop", "platform": "macos"}})
-	expect(s.t, w, http.StatusOK)
-	return paired{decode[models.AuthResponse](s.t, w), a.authKey}
-}
 
 func TestIntegrationDeviceListAndRevoke(t *testing.T) {
 	s := newSelfHosted(t, strings.Repeat("ab", 32))
 	ctx := context.Background()
 	a, first := s.pairFirst()
-	second := s.pairAnother(a, "user0")
+	second := s.pairAnother(a)
 
 	var out bytes.Buffer
 	if err := app.ListDevices(ctx, s.db, "", &out); err != nil {
@@ -109,10 +98,9 @@ func TestIntegrationPairCodeStatusTwoIssues(t *testing.T) {
 		t.Fatalf("A's cancel touched B: %v, %d left", err, s.pairCount())
 	}
 
-	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
 	d := s.device(codeB, "")
 	expect(t, d.sayHello(), http.StatusOK)
-	expect(t, d.finish(bundle(a)), http.StatusOK)
+	expect(t, d.finish(s.keyFields(newAccount(t, ""))), http.StatusOK)
 
 	if st, name, _ := handlers.PairCodeStatus(ctx, s.db, codeB); st != handlers.PairConsumed || name != "Pixel" {
 		t.Errorf("B after pairing: %v %q", st, name)
