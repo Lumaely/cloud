@@ -17,7 +17,6 @@ const defaultQuotaBytes = 5 << 30
 // Config is the runtime configuration read from the environment.
 type Config struct {
 	DatabaseURL    string
-	MigrationsDir  string
 	DBHost         string
 	DBPort         string
 	DBUser         string
@@ -39,15 +38,14 @@ type Config struct {
 
 func loadConfig() (Config, error) {
 	cfg := Config{
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		MigrationsDir: os.Getenv("MIGRATIONS_DIR"),
-		DBHost:        getEnv("DB_HOST", "localhost"),
-		DBPort:        getEnv("DB_PORT", "5432"),
-		DBUser:        getEnv("DB_USER", "Admin"),
-		DBPassword:    getEnv("DB_PASSWORD", "LumaelyPasswordChangeMePlz"),
-		DBName:        getEnv("DB_NAME", "Lumaely-db"),
-		Mode:          getEnv("SERVER_MODE", handlers.ModeCloud),
-		ServerSecret:  os.Getenv("SERVER_SECRET"),
+		DatabaseURL:  os.Getenv("DATABASE_URL"),
+		DBHost:       getEnv("DB_HOST", "localhost"),
+		DBPort:       getEnv("DB_PORT", "5432"),
+		DBUser:       getEnv("DB_USER", "Admin"),
+		DBPassword:   getEnv("DB_PASSWORD", "LumaelyPasswordChangeMePlz"),
+		DBName:       getEnv("DB_NAME", "Lumaely-db"),
+		Mode:         getEnv("SERVER_MODE", handlers.ModeCloud),
+		ServerSecret: os.Getenv("SERVER_SECRET"),
 		Mail: services.MailConfig{
 			Driver:    getEnv("MAIL_DRIVER", "log"),
 			SecretKey: os.Getenv("SCW_SECRET_KEY"),

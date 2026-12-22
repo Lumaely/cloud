@@ -8,21 +8,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
+	"log"
 	"path/filepath"
-	"strconv"
+	"strings"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 )
 
-// newMigrator reads the embedded migrations, or dir when set (MIGRATIONS_DIR).
-// The Postgres session lock lets only one process migrate at a time.
-func newMigrator(db *sql.DB, dir string) (*goose.Provider, error) {
-	var fsys fs.FS = migrations.FS
-	if dir != "" {
-		fsys = os.DirFS(dir)
-	}
+// newMigrator holds a Postgres session lock while it runs, so only one process migrates at a time.
+func newMigrator(db *sql.DB, fsys fs.FS) (*goose.Provider, error) {
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {
 		return nil, err
@@ -30,7 +26,34 @@ func newMigrator(db *sql.DB, dir string) (*goose.Provider, error) {
 	return goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithSessionLocker(locker))
 }
 
-func migrateCommand(ctx context.Context, args []string, out io.Writer) error {
+// Migrate applies every pending migration; the server calls it before accepting requests.
+func Migrate(db *sql.DB, fsys fs.FS) error {
+	p, err := newMigrator(db, fsys)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	results, err := p.Up(ctx)
+	// On failure goose returns the results only inside the error, which does not name the file.
+	var partial *goose.PartialError
+	if errors.As(err, &partial) {
+		results = partial.Applied
+	}
+	for _, r := range results {
+		log.Printf("migration %s applied", r.Source.Path)
+	}
+	if partial != nil {
+		log.Printf("migration %s failed", partial.Failed.Source.Path)
+	}
+	if err == nil && len(results) == 0 {
+		log.Println("no migration to apply")
+	}
+	return err
+}
+
+// MigrateCommand runs the "migrate" subcommand on the configured database.
+func MigrateCommand(ctx context.Context, args []string, out io.Writer) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -40,72 +63,22 @@ func migrateCommand(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	p, err := newMigrator(db, cfg.MigrationsDir)
-	if err != nil {
-		return err
-	}
 
-	switch {
-	case len(args) == 0 || (len(args) == 1 && args[0] == "up"):
-		results, err := p.Up(ctx)
-		printResults(out, results, err)
-		return err
-	case len(args) == 2 && args[0] == "up-to":
-		return migrateUpTo(ctx, p, args[1], out)
-	case len(args) == 1 && args[0] == "status":
-		return printStatus(ctx, p, out)
+	switch strings.Join(args, " ") {
+	case "", "up":
+		return Migrate(db, migrations.FS)
+	case "status":
+		return printStatus(ctx, db, out)
 	default:
-		return errors.New("usage: migrate [up | up-to TARGET | status]")
+		return errors.New("usage: migrate [up | status]")
 	}
 }
 
-// migrateUpTo applies pending migrations up to and including target, a file name, path or version.
-func migrateUpTo(ctx context.Context, p *goose.Provider, target string, out io.Writer) error {
-	src, err := resolveTarget(p.ListSources(), target)
+func printStatus(ctx context.Context, db *sql.DB, out io.Writer) error {
+	p, err := newMigrator(db, migrations.FS)
 	if err != nil {
 		return err
 	}
-	statuses, err := p.Status(ctx)
-	if err != nil {
-		return err
-	}
-	for _, s := range statuses {
-		if s.Source.Version == src.Version && s.State == goose.StateApplied {
-			return fmt.Errorf("migration %s is already applied", filepath.Base(src.Path))
-		}
-	}
-	results, err := p.UpTo(ctx, src.Version)
-	printResults(out, results, err)
-	return err
-}
-
-func resolveTarget(sources []*goose.Source, target string) (*goose.Source, error) {
-	name := filepath.Base(target)
-	version, numErr := strconv.ParseInt(name, 10, 64)
-	for _, s := range sources {
-		if (numErr == nil && s.Version == version) || filepath.Base(s.Path) == name {
-			return s, nil
-		}
-	}
-	return nil, fmt.Errorf("unknown migration %q", target)
-}
-
-// printResults lists what ran; on failure goose returns the applied and failed migrations in a PartialError.
-func printResults(out io.Writer, results []*goose.MigrationResult, err error) {
-	results = withPartial(results, err)
-	if len(results) == 0 && err == nil {
-		fmt.Fprintln(out, "no migration to apply")
-	}
-	for _, r := range results {
-		state := "applied"
-		if r.Error != nil {
-			state = "failed"
-		}
-		fmt.Fprintf(out, "%-8s %s (%s)\n", state, filepath.Base(r.Source.Path), r.Duration.Round(1e6))
-	}
-}
-
-func printStatus(ctx context.Context, p *goose.Provider, out io.Writer) error {
 	statuses, err := p.Status(ctx)
 	if err != nil {
 		return err
@@ -118,12 +91,4 @@ func printStatus(ctx context.Context, p *goose.Provider, out io.Writer) error {
 		}
 	}
 	return nil
-}
-
-func withPartial(results []*goose.MigrationResult, err error) []*goose.MigrationResult {
-	var partial *goose.PartialError
-	if errors.As(err, &partial) {
-		results = append(append(results, partial.Applied...), partial.Failed)
-	}
-	return results
 }

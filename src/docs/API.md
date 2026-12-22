@@ -94,8 +94,6 @@ A cloud account keeps at most 50 live sessions. Each new session deletes expired
 
 Rate limits (per route and client IP, see `TRUSTED_PROXIES`): register start, register, login, login params, recovery, erase and pairing routes allow 10 requests per minute, then 429.
 
-The server applies pending database migrations at startup; see README.md.
-
 ## Records
 
 Every synced item is a record of one collection: `entries`, `patterns`, `activities`, `places`, `bookmark-folders`, `bookmarks`. The server stores `{collection, id, blob, version, seq, updated_at, deleted_at?}` and never reads the blob.

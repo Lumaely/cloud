@@ -18,8 +18,8 @@ src/
   app/              configuration, routes, migrations, server commands
   handlers/  middleware/  models/  services/
   db/migrations/    goose SQL migrations, compiled into the binary
-  scripts/          start_dev, build_prod, start_prod, apply_migration
-  test/             integration and script tests (real Postgres and MinIO)
+  scripts/          start_dev, build_prod, start_prod
+  test/             integration tests (real Postgres and MinIO)
   docs/             API contract: API.md, openapi.yaml
 Dockerfile          production image
 Dockerfile.dev      dev image with live reload
@@ -34,7 +34,7 @@ Unit tests sit next to the code they test, because Go only lets them reach a pac
 
 ## Setup
 
-Requirements: Docker with Compose v2. Go 1.27 only for `--local` migrations and tests.
+Requirements: Docker with Compose v2. Go 1.27 only to run tests or the binary without Docker.
 
 ```bash
 cp .env.sample .env
@@ -51,7 +51,6 @@ All scripts live in `src/scripts/`, run from any folder, and print their usage w
 | `start_dev` | Starts the dev stack with live reload. |
 | `build_prod` | Builds the production image. |
 | `start_prod` | Starts the production stack from a built image and waits until it is healthy. |
-| `apply_migration` | Applies or lists database migrations. |
 
 Dev and prod are separate Compose projects (`lumaely-dev`, `lumaely`) with separate containers and volumes. Both publish the API on port 8080, so run one at a time.
 
@@ -108,40 +107,13 @@ src/scripts/start_prod 1.2.0
 4. In `src/services/emails.yaml`, set `from` to an address on the sending domain, then rebuild.
 5. In `.env`, set `MAIL_DRIVER=scaleway` and `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION`.
 
-### `apply_migration [--dev | --prod | --local] [--status | TARGET]`
-
-```bash
-src/scripts/apply_migration                       # every pending migration, dev stack
-src/scripts/apply_migration 00003_add_tags.sql    # up to and including 00003
-src/scripts/apply_migration 3                     # same, by version
-src/scripts/apply_migration --status              # list, change nothing
-src/scripts/apply_migration --prod                # in the prod stack
-```
-
-| Argument | Effect |
-|---|---|
-| none | Applies every pending migration. Prints `no migration to apply` when there is none. |
-| `TARGET` | Applies every pending migration up to and including `TARGET`: a file name, a path (only its file name is used) or a version number. |
-| `--status` | Prints one line per migration, `Applied <date> <file>` or `Pending - <file>`. |
-| `--dev` (default) | Runs `go run ./src migrate` in a one-off `app` container of the dev stack; starts `db` and `s3` if needed. |
-| `--prod` | Runs `lumaely migrate` in a one-off container of the image `lumaely-cloud:$LUMAELY_VERSION` (default `latest`). Set `LUMAELY_VERSION` to the version you run, e.g. `LUMAELY_VERSION=1.2.0 src/scripts/apply_migration --prod --status`; `start_prod` already migrates, so this is mostly for `--status`. |
-| `--local` | Runs `go run ./src migrate` on this machine. `DATABASE_URL`, or the `DB_*` values, select the database; `MIGRATIONS_DIR` can replace the built-in migrations. Does not need `.env`. |
-
-Exit code 0 on success. Exit code 1 when:
-
-- `TARGET` is not a known migration (`unknown migration "…"`): nothing is applied;
-- `TARGET` is already applied (`migration … is already applied`): nothing is applied;
-- a migration fails: its transaction is rolled back; migrations applied before it in the same run stay applied.
-
-Exit code 2, before anything runs, for an unknown option, two targets, or `--status` with a target.
-
 ## Database migrations
 
 Migrations are SQL files in `src/db/migrations/`, applied in version order by [goose](https://github.com/pressly/goose) and compiled into the binary.
 
 ```mermaid
 flowchart LR
-  S[server or apply_migration starts] --> L[Postgres advisory lock]
+  S[server starts] --> L[Postgres advisory lock]
   L --> V[read goose_db_version]
   V --> P{pending files?}
   P -->|yes| T[run each in a transaction, record its version]
@@ -149,16 +121,27 @@ flowchart LR
   T --> U
 ```
 
-- The server applies every pending migration at startup and refuses to start if one fails.
+- The server applies every pending migration at startup and refuses to start if one fails. The failed one is rolled back; those applied before it stay.
 - The lock lets only one process migrate at a time, so several servers can start together.
 - `goose_db_version` records applied versions; never edit it by hand.
+
+List applied and pending migrations:
+
+```bash
+docker compose -f docker-compose-dev.yml run --rm --entrypoint go app run ./src migrate status   # dev
+docker compose -f docker-compose.yml run --rm app migrate status                                 # prod
+```
+
+The prod command uses `lumaely-cloud:latest`; prefix it with `LUMAELY_VERSION=1.2.0` for another version.
+
+When the dev database schema does not match the migrations, recreate it with `docker compose -f docker-compose-dev.yml down -v`. This erases the dev database and files.
 
 Rules for a new migration:
 
 1. Create `src/db/migrations/NNNNN_short_name.sql` with the next 5-digit number.
 2. Write `-- +goose Up` with the change, and `-- +goose Down` with its inverse.
 3. Until the first release, edit `00001_baseline.sql` instead and recreate existing databases. After it, never edit or rename a migration on `main`; fix it with a new one.
-4. Test it with `src/scripts/apply_migration --local` against a test database, then `--dev`.
+4. Test it: the [integration tests](#tests) apply every migration to an empty database, and restarting `start_dev` applies it to the dev one.
 
 ```sql
 -- +goose Up
@@ -187,7 +170,6 @@ Set in `.env` (see `.env.sample`). Compose sets `DB_HOST`, `DB_PORT` and `MINIO_
 | `MAIL_DRIVER` | `log` | Email sending; `log` writes emails to the server log, `scaleway` sends through Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID`, `SCW_REGION` | empty, empty, `fr-par` | Scaleway credentials; required when `MAIL_DRIVER=scaleway`. |
 | `TRUSTED_PROXIES` | none | Proxy IPs/CIDRs, so rate limits see client IPs. |
-| `MIGRATIONS_DIR` | empty (built-in) | Folder of migrations to use instead of the built-in ones. Host only (`--local`, tests): Compose blanks it in containers. |
 
 ### Email content
 
@@ -199,8 +181,8 @@ The binary takes one command:
 
 | Command | Does |
 |---|---|
-| `serve` (default) | Runs the API. |
-| `migrate [up \| up-to TARGET \| status]` | Applies or lists migrations. |
+| `serve` (default) | Runs the API. In cloud mode, deletes every hour the `email_codes` rows whose code, 60 s throttle and 24 h cap have all ended. On SIGINT/SIGTERM, stops accepting requests, then waits up to 15 s for in-flight requests and pending emails. |
+| `migrate [up \| status]` | Applies every pending migration (default), or lists them all. |
 | `pair [--user userN \| --new-user] [--plain]` | Self-hosted only. Shows a QR code and a one-time code (10 minutes) that link a device. No flag: `user0`. `--user userN`: another device of that account. `--new-user`: the next account. Keys: `q` quit (code invalidated), `r` new code. `--plain`, or no terminal, prints once and waits. `pair --help` has examples. |
 | `devices [--user userN] [--revoke ID]` | Self-hosted only. Lists paired devices (label, device, platform, paired, last seen) or revokes one: its session and device secret are deleted. |
 | `version` | Prints the version. |
@@ -286,7 +268,7 @@ Keep `.env` too: the database and storage need the same passwords.
 go test ./...
 ```
 
-Unit tests always run. Integration tests in `src/test/`, including the `apply_migration` script tests, need a disposable Postgres database and MinIO, and erase that database:
+Unit tests always run. Integration tests in `src/test/` need a disposable Postgres database and MinIO, and erase that database:
 
 ```bash
 TEST_DATABASE_URL="postgres://USER:PASSWORD@localhost:5432/lumaely_test?sslmode=disable" \

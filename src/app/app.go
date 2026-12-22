@@ -2,6 +2,7 @@
 package app
 
 import (
+	"cloud/src/db/migrations"
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"context"
@@ -36,7 +37,7 @@ func run(args []string, version string, out io.Writer) error {
 		return serve(version)
 	case "migrate":
 		_ = godotenv.Load()
-		return migrateCommand(context.Background(), args[1:], out)
+		return MigrateCommand(context.Background(), args[1:], out)
 	case "pair":
 		return pairCommand(args[1:], version, out)
 	case "devices":
@@ -61,7 +62,7 @@ func serve(version string) error {
 	}
 	defer db.Close()
 
-	if err := Migrate(db, cfg.MigrationsDir); err != nil {
+	if err := Migrate(db, migrations.FS); err != nil {
 		return fmt.Errorf("database migration failed: %w", err)
 	}
 
@@ -173,23 +174,4 @@ func serverSecret(configured string) []byte {
 	}
 	log.Println("SERVER_SECRET is not set; using a random one for this run")
 	return services.RandomBytes(32)
-}
-
-// Migrate applies every pending migration; the server calls it before accepting requests.
-func Migrate(db *sql.DB, dir string) error {
-	p, err := newMigrator(db, dir)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	results, err := p.Up(ctx)
-	for _, r := range withPartial(results, err) {
-		if r.Error != nil {
-			log.Printf("migration %s failed: %v", r.Source.Path, r.Error)
-		} else {
-			log.Printf("migration %s applied", r.Source.Path)
-		}
-	}
-	return err
 }

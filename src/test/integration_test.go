@@ -4,6 +4,7 @@ package test
 import (
 	"bytes"
 	"cloud/src/app"
+	"cloud/src/db/migrations"
 	"cloud/src/handlers"
 	"cloud/src/models"
 	"cloud/src/services"
@@ -112,7 +113,7 @@ func newStackMode(t *testing.T, quota int64, mode string) *stack {
 	if _, err := db.ExecContext(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"); err != nil {
 		t.Fatalf("reset schema: %v", err)
 	}
-	if err := app.Migrate(db, ""); err != nil {
+	if err := app.Migrate(db, migrations.FS); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
