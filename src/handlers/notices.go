@@ -10,19 +10,31 @@ import (
 	"time"
 )
 
-// noticeAddress returns the account email, empty outside cloud mode or without an email.
-func (h *Handler) noticeAddress(ctx context.Context, userID string) string {
+// notifyAccount emails a notice to the account in cloud mode; a failed notice never fails the request.
+// The address is read before returning, so the notice survives an account deleted right after; only the send is in the background.
+func (h *Handler) notifyAccount(ctx context.Context, userID string, kind services.EmailKind, data services.EmailData) {
 	if h.Settings.Mode != ModeCloud {
-		return ""
+		return
 	}
 	var email sql.NullString
-	// Runs after the response; the client may already be gone.
-	ctx = context.WithoutCancel(ctx)
-	if err := h.DB.QueryRowContext(ctx, `SELECT email FROM users WHERE user_id = $1`, userID).Scan(&email); err != nil {
+	// Detached: the client may already be gone.
+	err := h.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT email FROM users WHERE user_id = $1`, userID).Scan(&email)
+	if err != nil {
 		log.Printf("notice address lookup failed: %v", err)
-		return ""
+		return
 	}
-	return email.String
+	if !email.Valid {
+		return
+	}
+	h.inBackground(func() {
+		e, err := h.Emails.Render(kind, email.String, data)
+		if err == nil {
+			err = h.Mailer.Send(context.Background(), e)
+		}
+		if err != nil {
+			log.Printf("notice %s to %q failed: %v", kind, email.String, err)
+		}
+	})
 }
 
 func utc(at time.Time) string {

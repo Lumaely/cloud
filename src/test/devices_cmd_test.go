@@ -20,7 +20,7 @@ func (s *stack) pairAnother(a *account, label string) paired {
 	expect(s.t, d.sayHello(), http.StatusOK)
 	w := d.finish(map[string]any{"auth_key": a.authKey, "device": map[string]string{"name": "Work laptop", "platform": "macos"}})
 	expect(s.t, w, http.StatusOK)
-	return paired{decode[models.PairFinishResponse](s.t, w), a.authKey}
+	return paired{decode[models.AuthResponse](s.t, w), a.authKey}
 }
 
 func TestIntegrationDeviceListAndRevoke(t *testing.T) {

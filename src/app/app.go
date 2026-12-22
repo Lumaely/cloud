@@ -5,7 +5,6 @@ import (
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
@@ -83,8 +82,7 @@ func serve(version string) error {
 		return err
 	}
 
-	authService := services.NewAuthService()
-	h := handlers.NewHandler(db, authService, storage, mailer, emails, handlers.Settings{
+	h := handlers.NewHandler(db, services.NewAuthService(db), storage, mailer, emails, handlers.Settings{
 		Version:         version,
 		Mode:            cfg.Mode,
 		StorageQuota:    cfg.StorageQuota,
@@ -92,7 +90,7 @@ func serve(version string) error {
 		CertFingerprint: certFingerprint,
 	})
 
-	router, err := NewRouter(h, db, authService, cfg.TrustedProxies)
+	router, err := NewRouter(h, cfg.TrustedProxies)
 	if err != nil {
 		return err
 	}
@@ -174,9 +172,7 @@ func serverSecret(configured string) []byte {
 		return []byte(configured)
 	}
 	log.Println("SERVER_SECRET is not set; using a random one for this run")
-	b := make([]byte, 32)
-	rand.Read(b)
-	return b
+	return services.RandomBytes(32)
 }
 
 // Migrate applies every pending migration; the server calls it before accepting requests.

@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"cloud/src/handlers"
 	"cloud/src/models"
+	"cloud/src/services"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -40,8 +40,6 @@ type State struct {
 	DeviceSecret []byte `json:"device_secret"`
 	// Hex SHA-256 of the self-made certificate; empty when the server has a CA-signed one.
 	Fingerprint string `json:"fingerprint"`
-	// Extra CAs for domain mode (tests); nil uses the system roots.
-	RootCAs *x509.CertPool `json:"-"`
 }
 
 type KDFParams struct {
@@ -61,7 +59,6 @@ type PairOptions struct {
 	// Recovery words: first device uses them instead of new ones; a device of an account with keys pairs by recovery (password reset).
 	RecoveryWords string
 	KDF           KDFParams
-	RootCAs       *x509.CertPool
 }
 
 type Paired struct {
@@ -90,10 +87,10 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 	if o.KDF == (KDFParams{}) {
 		o.KDF = DefaultKDF
 	}
-	tr := newTrust("", "", o.RootCAs)
+	tr := newTrust("", "")
 	c := &client{base: strings.TrimRight(o.URL, "/"), http: tr.client()}
 	lookup, proofKey := handlers.DerivePairKeys(o.Code)
-	appNonce := random(32)
+	appNonce := services.RandomBytes(32)
 
 	var hello models.PairHelloResponse
 	if err := c.do(ctx, http.MethodPost, "/pair/hello", map[string]any{"lookup": lookup, "app_nonce": appNonce}, &hello); err != nil {
@@ -122,7 +119,7 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 			words = NewRecoveryWords()
 			res.NewRecoveryWords = words
 		}
-		diaryKey := random(32)
+		diaryKey := services.RandomBytes(32)
 		keys, err := newPasswordKeys(o.Password, o.KDF, diaryKey)
 		if err != nil {
 			return nil, err
@@ -154,7 +151,7 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 		body["auth_key"] = authKey
 	}
 
-	var fin models.PairFinishResponse
+	var fin models.AuthResponse
 	if err := c.do(ctx, http.MethodPost, "/pair/finish", body, &fin); err != nil {
 		return nil, fmt.Errorf("pair finish: %w", err)
 	}
@@ -167,7 +164,7 @@ func Pair(ctx context.Context, o PairOptions) (*Paired, error) {
 	}
 	res.DiaryKey = diaryKey
 	res.State = State{URL: c.base, Label: *fin.User.Label, UserID: fin.User.UserID, Token: fin.Token,
-		DeviceSecret: fin.DeviceSecret, Fingerprint: fp, RootCAs: o.RootCAs}
+		DeviceSecret: fin.DeviceSecret, Fingerprint: fp}
 	return res, nil
 }
 
@@ -202,8 +199,8 @@ func WhoAmI(ctx context.Context, st *State) (models.User, error) {
 // PushSample writes one opaque record through POST /changes and finds it again in GET /changes.
 func PushSample(ctx context.Context, st *State) (id string, seq int64, err error) {
 	c := st.client()
-	id = hex.EncodeToString(random(32))
-	blob := random(64)
+	id = hex.EncodeToString(services.RandomBytes(32))
+	blob := services.RandomBytes(64)
 	var pushed struct {
 		Results []models.ChangeResult `json:"results"`
 	}
@@ -282,7 +279,7 @@ func authKeyFor(password string, salt []byte, raw json.RawMessage) ([]byte, erro
 
 // newPasswordKeys seals the diary key under a key derived from the password.
 func newPasswordKeys(password string, p KDFParams, diaryKey []byte) (map[string]any, error) {
-	salt := random(16)
+	salt := services.RandomBytes(16)
 	authKey, kek, err := passwordKeys(password, salt, p)
 	if err != nil {
 		return nil, err
@@ -325,7 +322,7 @@ func hkdfKey(ikm []byte, info string) []byte {
 
 // NewRecoveryWords returns 24 random 4-hex-digit words (test format, not the app's word list).
 func NewRecoveryWords() string {
-	b := random(48)
+	b := services.RandomBytes(48)
 	w := make([]string, 24)
 	for i := range w {
 		w[i] = hex.EncodeToString(b[2*i : 2*i+2])
@@ -338,7 +335,7 @@ func seal(key, plain []byte) []byte {
 	if err != nil {
 		panic(err)
 	}
-	nonce := random(aead.NonceSize())
+	nonce := services.RandomBytes(aead.NonceSize())
 	return aead.Seal(nonce, nonce, plain, nil)
 }
 
@@ -353,25 +350,18 @@ func open(key, sealed []byte) ([]byte, error) {
 	return aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
 }
 
-func random(n int) []byte {
-	b := make([]byte, n)
-	rand.Read(b)
-	return b
-}
-
 // trust pins like the app: a self-made certificate is accepted only once the server proof covers its fingerprint.
 type trust struct {
 	mu        sync.Mutex
 	pin       string
 	requireCA bool
-	roots     *x509.CertPool
 	lastFP    string
 	lastCA    bool
 }
 
 // newTrust with an empty serverURL is pairing: the proof, not the CA, decides; lock then fixes the mode.
-func newTrust(pin, serverURL string, roots *x509.CertPool) *trust {
-	return &trust{pin: pin, requireCA: pin == "" && strings.HasPrefix(serverURL, "https://"), roots: roots}
+func newTrust(pin, serverURL string) *trust {
+	return &trust{pin: pin, requireCA: pin == "" && strings.HasPrefix(serverURL, "https://")}
 }
 
 func (t *trust) seen() (fp string, selfMade bool) {
@@ -392,13 +382,12 @@ func (t *trust) verify(cs tls.ConnectionState) error {
 		return errors.New("no server certificate")
 	}
 	leaf := cs.PeerCertificates[0]
-	sum := sha256.Sum256(leaf.Raw)
-	fp := hex.EncodeToString(sum[:])
+	fp := services.SHA256Hex(leaf.Raw)
 	inter := x509.NewCertPool()
 	for _, c := range cs.PeerCertificates[1:] {
 		inter.AddCert(c)
 	}
-	_, caErr := leaf.Verify(x509.VerifyOptions{DNSName: cs.ServerName, Roots: t.roots, Intermediates: inter})
+	_, caErr := leaf.Verify(x509.VerifyOptions{DNSName: cs.ServerName, Intermediates: inter})
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -420,7 +409,7 @@ func (t *trust) client() *http.Client {
 }
 
 func (st *State) client() *client {
-	return &client{base: st.URL, token: st.Token, http: newTrust(st.Fingerprint, st.URL, st.RootCAs).client()}
+	return &client{base: st.URL, token: st.Token, http: newTrust(st.Fingerprint, st.URL).client()}
 }
 
 type client struct {

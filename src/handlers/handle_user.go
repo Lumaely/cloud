@@ -4,20 +4,18 @@ import (
 	"bytes"
 	"cloud/src/models"
 	"cloud/src/services"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -37,43 +35,15 @@ const (
 	errInvalidRecovery = "Invalid email or recovery key"
 )
 
-var (
-	dummyHashOnce sync.Once
-	dummyHash     string
-)
-
-// burnTime runs one bcrypt compare so unknown emails cost as much as known ones.
-func (h *Handler) burnTime(key []byte) {
-	dummyHashOnce.Do(func() {
-		dummyHash, _ = h.Auth.HashPassword("lumaely-dummy-key")
-	})
-	h.Auth.CheckPassword(encodeKey(key), dummyHash)
-}
-
-// Keys are 32 random bytes; base64 keeps them under bcrypt's 72-byte input limit.
-func encodeKey(key []byte) string {
-	return base64.StdEncoding.EncodeToString(key)
-}
-
-func (h *Handler) hashKey(key []byte) (string, error) {
-	return h.Auth.HashPassword(encodeKey(key))
-}
-
-func (h *Handler) createSession(ctx context.Context, q queryer, userID string, device *models.Device) (string, error) {
-	return h.createDeviceSession(ctx, q, userID, device, "", "")
-}
-
-// createDeviceSession stores secretHash and pairLookup (empty for none) with the session; self-hosted sessions skip the per-user cap.
-func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID string, device *models.Device, secretHash, pairLookup string) (string, error) {
-	rawToken, tokenHash, err := h.Auth.GenerateSessionToken()
-	if err != nil {
-		return "", err
-	}
+// createSession opens a session for device, which may be nil; secretHash and pairLookup are "" outside pairing.
+// Self-hosted sessions skip the per-user cap.
+func (h *Handler) createSession(ctx context.Context, q queryer, userID string, device *models.Device, secretHash, pairLookup string) (string, error) {
+	token, tokenHash := h.Auth.NewSessionToken()
 	if device == nil {
 		device = &models.Device{}
 	}
 	var sessionID string
-	err = q.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		INSERT INTO user_sessions (user_id, token_hash, expires_at, device_name, platform, device_secret_hash, pair_lookup)
 		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''))
 		RETURNING session_id
@@ -83,12 +53,9 @@ func (h *Handler) createDeviceSession(ctx context.Context, q queryer, userID str
 	}
 	// Self-hosted: a device leaves only by explicit revoke.
 	if h.Settings.Mode == ModeSelfHosted {
-		return rawToken, nil
+		return token, nil
 	}
-	if err := pruneSessions(ctx, q, userID, sessionID); err != nil {
-		return "", err
-	}
-	return rawToken, nil
+	return token, pruneSessions(ctx, q, userID, sessionID)
 }
 
 // sessionExpiry is nil in self-hosted mode: those sessions never expire.
@@ -126,26 +93,29 @@ func loadAccount(ctx context.Context, q queryer, userID string) (models.User, mo
 	return u, k, err
 }
 
-// respondWithSession opens a session inside tx, commits, and returns token, user and keys.
-// It reports whether the response was sent.
-func (h *Handler) respondWithSession(c *gin.Context, tx *sql.Tx, userID string, device *models.Device, status int) bool {
-	ctx := c.Request.Context()
-	token, err := h.createSession(ctx, tx, userID, device)
+// sendSession commits tx and answers resp completed with the account's user and keys; false when it answered an error.
+func sendSession(c *gin.Context, tx *sql.Tx, userID string, resp models.AuthResponse, status int) bool {
+	var err error
+	resp.User, resp.Keys, err = loadAccount(c.Request.Context(), tx, userID)
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		serverError(c, err)
 		return false
 	}
-	user, keys, err := loadAccount(ctx, tx, userID)
-	if err != nil {
-		serverError(c, err)
-		return false
-	}
-	if err := tx.Commit(); err != nil {
-		serverError(c, err)
-		return false
-	}
-	c.JSON(status, models.AuthResponse{Token: token, User: user, Keys: keys})
+	c.JSON(status, resp)
 	return true
+}
+
+// respondWithSession opens a session inside tx and sends it; false when it answered an error.
+func (h *Handler) respondWithSession(c *gin.Context, tx *sql.Tx, userID string, device *models.Device, status int) bool {
+	token, err := h.createSession(c.Request.Context(), tx, userID, device, "", "")
+	if err != nil {
+		serverError(c, err)
+		return false
+	}
+	return sendSession(c, tx, userID, models.AuthResponse{Token: token}, status)
 }
 
 // RegisterStart answers 202 for known and unknown addresses alike; both send before answering.
@@ -183,22 +153,12 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
-	if err := firstError(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial), validateRecoveryMaterial(req.RecoveryMaterial)); err != nil {
+	if err := cmp.Or(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial), validateRecoveryMaterial(req.RecoveryMaterial)); err != nil {
 		badRequest(c, err)
 		return
 	}
 	email := normalizeEmail(req.Email)
 
-	authHash, err := h.hashKey(req.AuthKey)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	recoveryHash, err := h.hashKey(req.RecoveryAuthKey)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
 	ctx := c.Request.Context()
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -207,65 +167,66 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
-	if h.Settings.Mode == ModeCloud {
-		// Consumed in tx: a conflict rolls back and leaves the code usable.
-		err := h.checkCode(ctx, tx, email, codeSignup, req.Code)
-		if errors.Is(err, errCodeInvalid) {
-			// Commit keeps the failed attempt counted.
-			if err := tx.Commit(); err != nil {
-				serverError(c, err)
-				return
-			}
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired code"})
-			return
-		}
-		if err != nil {
-			serverError(c, err)
-			return
-		}
+	// Consumed in tx: a conflict rolls back and leaves the code usable.
+	if !h.consumeCode(c, tx, email, codeSignup, req.Code) {
+		return
 	}
-
-	var userID string
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO users (email, auth_hash, recovery_auth_hash, kdf_salt, kdf_params,
-			wrapped_key_password, wrapped_key_recovery)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING user_id
-	`, email, authHash, recoveryHash, req.KDFSalt, []byte(req.KDFParams),
-		req.WrappedKeyPassword, req.WrappedKeyRecovery).Scan(&userID)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
-			return
-		}
-		serverError(c, err)
+	userID, ok := h.createAccount(c, tx, "email", email, req.AuthKey, req.KeyMaterial, req.RecoveryMaterial)
+	if !ok {
 		return
 	}
 	h.respondWithSession(c, tx, userID, req.Device, http.StatusCreated)
 }
 
-// LoginParams answers unknown emails with a stable fake salt so it can't reveal which accounts exist.
-func (h *Handler) LoginParams(c *gin.Context) {
-	if h.Settings.Mode == ModeSelfHosted {
-		h.labelLoginParams(c)
-		return
+// createAccount inserts the account named by nameColumn, email or label; false when it answered an error.
+func (h *Handler) createAccount(c *gin.Context, tx *sql.Tx, nameColumn, name string, authKey []byte, k models.KeyMaterial, r models.RecoveryMaterial) (string, bool) {
+	authHash, err := h.Auth.HashKey(authKey)
+	if err != nil {
+		serverError(c, err)
+		return "", false
 	}
+	recoveryHash, err := h.Auth.HashKey(r.RecoveryAuthKey)
+	if err != nil {
+		serverError(c, err)
+		return "", false
+	}
+	var userID string
+	err = tx.QueryRowContext(c.Request.Context(), `
+		INSERT INTO users (`+nameColumn+`, auth_hash, recovery_auth_hash, kdf_salt, kdf_params,
+			wrapped_key_password, wrapped_key_recovery)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING user_id
+	`, name, authHash, recoveryHash, k.KDFSalt, []byte(k.KDFParams), k.WrappedKeyPassword, r.WrappedKeyRecovery).Scan(&userID)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
+		return "", false
+	}
+	if err != nil {
+		serverError(c, err)
+		return "", false
+	}
+	return userID, true
+}
+
+func (h *Handler) LoginParams(c *gin.Context) {
 	var req models.LoginParamsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)
 		return
 	}
 	email := normalizeEmail(req.Email)
+	h.sendLoginParams(c, "email", email, email)
+}
 
+// sendLoginParams answers unknown names with a stable fake salt so it can't reveal which accounts exist.
+func (h *Handler) sendLoginParams(c *gin.Context, nameColumn, name, fakeSaltInput string) {
 	var resp models.LoginParamsResponse
-	err := h.DB.QueryRowContext(c.Request.Context(), `SELECT kdf_salt, kdf_params FROM users WHERE email = $1`, email).
+	err := h.DB.QueryRowContext(c.Request.Context(), `SELECT kdf_salt, kdf_params FROM users WHERE `+nameColumn+` = $1`, name).
 		Scan(&resp.KDFSalt, &resp.KDFParams)
 	if errors.Is(err, sql.ErrNoRows) {
-		c.JSON(http.StatusOK, models.LoginParamsResponse{KDFSalt: h.fakeSalt(email), KDFParams: json.RawMessage(defaultKDFParams)})
-		return
-	}
-	if err != nil {
+		resp = models.LoginParamsResponse{KDFSalt: h.fakeSalt(fakeSaltInput), KDFParams: json.RawMessage(defaultKDFParams)}
+	} else if err != nil {
 		serverError(c, err)
 		return
 	}
@@ -279,10 +240,6 @@ func (h *Handler) fakeSalt(email string) []byte {
 }
 
 func (h *Handler) Login(c *gin.Context) {
-	if h.Settings.Mode == ModeSelfHosted {
-		h.labelLogin(c)
-		return
-	}
 	var req models.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)
@@ -294,7 +251,7 @@ func (h *Handler) Login(c *gin.Context) {
 	err := h.DB.QueryRowContext(ctx, `SELECT user_id, auth_hash FROM users WHERE email = $1`, normalizeEmail(req.Email)).
 		Scan(&userID, &authHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		h.burnTime(req.AuthKey)
+		h.Auth.BurnTime(req.AuthKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidLogin})
 		return
 	}
@@ -302,7 +259,7 @@ func (h *Handler) Login(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	if !h.Auth.CheckPassword(encodeKey(req.AuthKey), authHash) {
+	if !h.Auth.CheckKey(req.AuthKey, authHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidLogin})
 		return
 	}
@@ -314,9 +271,7 @@ func (h *Handler) Login(c *gin.Context) {
 	}
 	defer tx.Rollback()
 	if h.respondWithSession(c, tx, userID, req.Device, http.StatusOK) {
-		if to := h.noticeAddress(ctx, userID); to != "" {
-			h.notify(services.EmailSignIn, to, noticeData(req.Device))
-		}
+		h.notifyAccount(ctx, userID, services.EmailSignIn, noticeData(req.Device))
 	}
 }
 
@@ -333,7 +288,7 @@ func (h *Handler) RecoverStart(c *gin.Context) {
 	err := h.DB.QueryRowContext(ctx, `SELECT user_id, recovery_auth_hash, wrapped_key_recovery FROM users WHERE email = $1`,
 		normalizeEmail(req.Email)).Scan(&userID, &recoveryHash, &wrapped)
 	if errors.Is(err, sql.ErrNoRows) {
-		h.burnTime(req.RecoveryAuthKey)
+		h.Auth.BurnTime(req.RecoveryAuthKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidRecovery})
 		return
 	}
@@ -341,16 +296,12 @@ func (h *Handler) RecoverStart(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	if !h.Auth.CheckPassword(encodeKey(req.RecoveryAuthKey), recoveryHash) {
+	if !h.Auth.CheckKey(req.RecoveryAuthKey, recoveryHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidRecovery})
 		return
 	}
 
-	token, err := randomHex(32)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
+	token := services.RandomHex(32)
 	if err := storeChallenge(ctx, h.DB, userID, challengeRecovery, token); err != nil {
 		serverError(c, err)
 		return
@@ -364,11 +315,11 @@ func (h *Handler) RecoverFinish(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
-	if err := firstError(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial)); err != nil {
+	if err := cmp.Or(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial)); err != nil {
 		badRequest(c, err)
 		return
 	}
-	authHash, err := h.hashKey(req.AuthKey)
+	authHash, err := h.Auth.HashKey(req.AuthKey)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -387,7 +338,7 @@ func (h *Handler) RecoverFinish(c *gin.Context) {
 		DELETE FROM user_challenges
 		WHERE kind = $1 AND secret_hash = $2 AND expires_at > NOW()
 		RETURNING user_id
-	`, challengeRecovery, hashSecret(req.RecoveryToken)).Scan(&userID)
+	`, challengeRecovery, services.SHA256Hex([]byte(req.RecoveryToken))).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired recovery token"})
 		return
@@ -406,9 +357,7 @@ func (h *Handler) RecoverFinish(c *gin.Context) {
 		return
 	}
 	if h.respondWithSession(c, tx, userID, req.Device, http.StatusOK) {
-		if to := h.noticeAddress(ctx, userID); to != "" {
-			h.notify(services.EmailRecoveryUsed, to, noticeData(req.Device))
-		}
+		h.notifyAccount(ctx, userID, services.EmailRecoveryUsed, noticeData(req.Device))
 	}
 }
 
@@ -421,7 +370,7 @@ func setPasswordKeys(ctx context.Context, q queryer, userID, authHash string, k 
 }
 
 func (h *Handler) setRecoveryKeys(ctx context.Context, q queryer, userID string, r models.RecoveryMaterial) error {
-	recoveryHash, err := h.hashKey(r.RecoveryAuthKey)
+	recoveryHash, err := h.Auth.HashKey(r.RecoveryAuthKey)
 	if err != nil {
 		return err
 	}
@@ -464,7 +413,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	if req.Recovery != nil {
 		errs = append(errs, validateRecoveryMaterial(*req.Recovery))
 	}
-	if err := firstError(errs...); err != nil {
+	if err := cmp.Or(errs...); err != nil {
 		badRequest(c, err)
 		return
 	}
@@ -476,7 +425,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	if !h.Auth.CheckPassword(encodeKey(req.CurrentAuthKey), currentHash) {
+	if !h.Auth.CheckKey(req.CurrentAuthKey, currentHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Current password is wrong"})
 		return
 	}
@@ -485,50 +434,38 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "New password must differ from the current one"})
 		return
 	}
-	authHash, err := h.hashKey(req.AuthKey)
+	authHash, err := h.Auth.HashKey(req.AuthKey)
 	if err != nil {
 		serverError(c, err)
 		return
 	}
 
-	tx, err := h.DB.BeginTx(ctx, nil)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	defer tx.Rollback()
-
-	if err := setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial); err != nil {
-		serverError(c, err)
-		return
-	}
-	if req.Recovery != nil {
-		if err := h.setRecoveryKeys(ctx, tx, userID, *req.Recovery); err != nil {
-			serverError(c, err)
-			return
+	err = h.inTx(ctx, func(tx *sql.Tx) error {
+		if err := setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial); err != nil {
+			return err
 		}
-	}
-	if req.SignOutOtherDevices {
+		if req.Recovery != nil {
+			if err := h.setRecoveryKeys(ctx, tx, userID, *req.Recovery); err != nil {
+				return err
+			}
+		}
+		if !req.SignOutOtherDevices {
+			return nil
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1 AND session_id <> $2`, userID, c.GetString("sessionID"))
-		if err != nil {
-			serverError(c, err)
-			return
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		return err
+	})
+	if err != nil {
 		serverError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
-	if to := h.noticeAddress(ctx, userID); to != "" {
-		if req.Recovery != nil {
-			h.notify(services.EmailRecoveryReplaced, to, noticeData(nil))
-		} else {
-			data := noticeData(nil)
-			data.SignedOutOthers = req.SignOutOtherDevices
-			h.notify(services.EmailPasswordChanged, to, data)
-		}
+	kind, data := services.EmailPasswordChanged, noticeData(nil)
+	data.SignedOutOthers = req.SignOutOtherDevices
+	if req.Recovery != nil {
+		kind = services.EmailRecoveryReplaced
 	}
+	h.notifyAccount(ctx, userID, kind, data)
 }
 
 func (h *Handler) SignOutAllDevices(c *gin.Context) {
@@ -539,9 +476,7 @@ func (h *Handler) SignOutAllDevices(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
-	if to := h.noticeAddress(ctx, userID); to != "" {
-		h.notify(services.EmailSignedOutAll, to, noticeData(nil))
-	}
+	h.notifyAccount(ctx, userID, services.EmailSignedOutAll, noticeData(nil))
 }
 
 func (h *Handler) ListSessions(c *gin.Context) {
@@ -642,27 +577,18 @@ func (h *Handler) ResetDiary(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	tx, err := h.DB.BeginTx(ctx, nil)
+	var keys []string
+	err := h.inTx(ctx, func(tx *sql.Tx) (err error) {
+		keys, err = eraseDiaryRows(ctx, tx, userID)
+		return err
+	})
 	if err != nil {
-		serverError(c, err)
-		return
-	}
-	defer tx.Rollback()
-
-	keys, err := eraseDiaryRows(ctx, tx, userID)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
 		serverError(c, err)
 		return
 	}
 	h.deleteObjects(keys)
 	c.Status(http.StatusNoContent)
-	if to := h.noticeAddress(ctx, userID); to != "" {
-		h.notify(services.EmailDiaryReset, to, noticeData(nil))
-	}
+	h.notifyAccount(ctx, userID, services.EmailDiaryReset, noticeData(nil))
 }
 
 // eraseDiaryRows deletes every diary row and bumps diary_epoch so other devices drop their copy.
@@ -739,7 +665,7 @@ func (h *Handler) EraseConfirm(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
-	if err := firstError(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial), validateRecoveryMaterial(req.RecoveryMaterial)); err != nil {
+	if err := cmp.Or(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial), validateRecoveryMaterial(req.RecoveryMaterial)); err != nil {
 		badRequest(c, err)
 		return
 	}
@@ -765,53 +691,32 @@ func (h *Handler) EraseConfirm(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
-	err = h.checkCode(ctx, tx, email, codeErase, req.Code)
-	if errors.Is(err, errCodeInvalid) {
-		// Commit keeps the failed attempt counted.
-		if err := tx.Commit(); err != nil {
-			serverError(c, err)
-			return
-		}
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired code"})
-		return
-	}
-	if err != nil {
-		serverError(c, err)
+	if !h.consumeCode(c, tx, email, codeErase, req.Code) {
 		return
 	}
 
-	authHash, err := h.hashKey(req.AuthKey)
-	if err != nil {
-		serverError(c, err)
-		return
+	authHash, err := h.Auth.HashKey(req.AuthKey)
+	if err == nil {
+		err = h.Storage.DeletePrefix(ctx, userID+"/")
 	}
-	if err := h.Storage.DeletePrefix(ctx, userID+"/"); err != nil {
-		serverError(c, err)
-		return
-	}
-
 	var erasedKeys []string
-	steps := []func() error{
-		func() error {
-			var err error
-			erasedKeys, err = eraseDiaryRows(ctx, tx, userID)
-			return err
-		},
-		func() error { return setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial) },
-		func() error { return h.setRecoveryKeys(ctx, tx, userID, req.RecoveryMaterial) },
-		func() error {
-			_, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1`, userID)
-			return err
-		},
+	if err == nil {
+		erasedKeys, err = eraseDiaryRows(ctx, tx, userID)
 	}
-	for _, step := range steps {
-		if err := step(); err != nil {
-			serverError(c, err)
-			return
-		}
+	if err == nil {
+		err = setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial)
 	}
-	h.respondWithSession(c, tx, userID, req.Device, http.StatusOK)
-	if c.Writer.Status() == http.StatusOK {
+	if err == nil {
+		err = h.setRecoveryKeys(ctx, tx, userID, req.RecoveryMaterial)
+	}
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1`, userID)
+	}
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if h.respondWithSession(c, tx, userID, req.Device, http.StatusOK) {
 		h.deleteObjects(erasedKeys)
 	}
 }
@@ -822,21 +727,8 @@ func storeChallenge(ctx context.Context, q queryer, userID, kind, secret string)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (user_id, kind) DO UPDATE
 		SET secret_hash = EXCLUDED.secret_hash, attempts = 0, expires_at = EXCLUDED.expires_at, created_at = NOW()
-	`, userID, kind, hashSecret(secret), time.Now().Add(challengeTTL))
+	`, userID, kind, services.SHA256Hex([]byte(secret)), time.Now().Add(challengeTTL))
 	return err
-}
-
-func hashSecret(secret string) string {
-	sum := sha256.Sum256([]byte(secret))
-	return hex.EncodeToString(sum[:])
-}
-
-func randomHex(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
 }
 
 func randomDigits(n int) (string, error) {
@@ -846,13 +738,4 @@ func randomDigits(n int) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%0*d", n, v), nil
-}
-
-func firstError(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

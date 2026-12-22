@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"cloud/src/models"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,8 +18,10 @@ import (
 )
 
 const (
-	maxChanges    = 100
-	recordColumns = `collection, id, blob, version, seq, updated_at, deleted_at`
+	maxChanges      = 100
+	defaultPageSize = "200"
+	maxPageSize     = 500
+	recordColumns   = `collection, id, blob, version, seq, updated_at, deleted_at`
 
 	statusCreated  = "created"
 	statusUpdated  = "updated"
@@ -32,10 +35,13 @@ const (
 // Collections are the synced record types; each is served at /{collection}/{id}.
 var Collections = []string{"entries", "patterns", "activities", "places", "bookmark-folders", "bookmarks"}
 
-// Exact forms only: the app binds the id into each blob's AAD, so the server must store it unchanged.
-var recordIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + uuidV7Pattern + `)$`)
+const uuidV7 = `[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`
 
-const uuidV7Pattern = `[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`
+// Exact forms only: the app binds the id into each blob's AAD, so the server must store it unchanged.
+var (
+	recordIDPattern     = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + uuidV7 + `)$`)
+	attachmentIDPattern = regexp.MustCompile(`^` + uuidV7 + `$`)
+)
 
 func validRecordID(id string) bool {
 	return recordIDPattern.MatchString(id)
@@ -149,9 +155,14 @@ func (h *Handler) applyChange(ctx context.Context, userID string, ch models.Chan
 }
 
 func (h *Handler) ListChanges(c *gin.Context) {
-	p, err := parsePage(c)
-	if err != nil {
-		badRequest(c, err)
+	cursor, err := strconv.ParseInt(cmp.Or(c.Query("cursor"), "0"), 10, 64)
+	if err != nil || cursor < 0 {
+		badRequest(c, errors.New("cursor must be a non-negative integer"))
+		return
+	}
+	limit, err := strconv.Atoi(cmp.Or(c.Query("limit"), defaultPageSize))
+	if err != nil || limit < 1 || limit > maxPageSize {
+		badRequest(c, fmt.Errorf("limit must be between 1 and %d", maxPageSize))
 		return
 	}
 	ctx := c.Request.Context()
@@ -170,7 +181,7 @@ func (h *Handler) ListChanges(c *gin.Context) {
 		WHERE user_id = $1 AND seq > $2
 		ORDER BY seq ASC
 		LIMIT $3
-	`, userID, p.cursor, p.limit+1)
+	`, userID, cursor, limit+1)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -191,7 +202,16 @@ func (h *Handler) ListChanges(c *gin.Context) {
 		return
 	}
 
-	page, err := pageMeta(ctx, tx, "records", userID, p, items, func(rec models.Record) int64 { return rec.Seq })
+	page := models.ChangesPage{Items: items, NextCursor: cursor, HasMore: len(items) > limit}
+	if page.HasMore {
+		page.Items = items[:limit]
+	}
+	if n := len(page.Items); n > 0 {
+		page.NextCursor = page.Items[n-1].Seq
+	}
+	err = tx.QueryRowContext(ctx, `
+		SELECT diary_epoch, (SELECT count(*) FROM records WHERE user_id = $1 AND seq > $2) FROM users WHERE user_id = $1
+	`, userID, cursor).Scan(&page.DiaryEpoch, &page.Total)
 	if err != nil {
 		serverError(c, err)
 		return

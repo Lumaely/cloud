@@ -10,12 +10,13 @@ type Attachment struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-type Page[T any] struct {
-	Items      []T   `json:"items"`
-	NextCursor int64 `json:"next_cursor"`
-	HasMore    bool  `json:"has_more"`
-	Total      int64 `json:"total"`
-	DiaryEpoch int   `json:"diary_epoch"`
+// ChangesPage is the answer of GET /changes.
+type ChangesPage struct {
+	Items      []Record `json:"items"`
+	NextCursor int64    `json:"next_cursor"`
+	HasMore    bool     `json:"has_more"`
+	Total      int64    `json:"total"`
+	DiaryEpoch int      `json:"diary_epoch"`
 }
 
 // Record is one encrypted item of a collection; the app chooses its id.

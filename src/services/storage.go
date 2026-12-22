@@ -10,14 +10,6 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// BlobStorage stores encrypted entry attachments.
-type BlobStorage interface {
-	Upload(ctx context.Context, objectKey string, reader io.Reader, size int64, contentType string) error
-	Download(ctx context.Context, objectKey string) (*Object, error)
-	Delete(ctx context.Context, objectKey string) error
-	DeletePrefix(ctx context.Context, prefix string) error
-}
-
 // S3Config holds S3-compatible endpoint settings (MinIO locally, any S3 provider in prod).
 type S3Config struct {
 	Endpoint  string
@@ -28,7 +20,7 @@ type S3Config struct {
 	UseSSL    bool
 }
 
-// S3Storage is a BlobStorage backed by an S3-compatible bucket.
+// S3Storage stores encrypted attachments in an S3-compatible bucket.
 type S3Storage struct {
 	client *minio.Client
 	bucket string
@@ -67,9 +59,9 @@ func (s *S3Storage) EnsureBucket(ctx context.Context) error {
 	return nil
 }
 
-func (s *S3Storage) Upload(ctx context.Context, objectKey string, reader io.Reader, size int64, contentType string) error {
+func (s *S3Storage) Upload(ctx context.Context, objectKey string, reader io.Reader, size int64) error {
 	_, err := s.client.PutObject(ctx, s.bucket, objectKey, reader, size, minio.PutObjectOptions{
-		ContentType: contentType,
+		ContentType: "application/octet-stream",
 	})
 	return err
 }
@@ -77,7 +69,6 @@ func (s *S3Storage) Upload(ctx context.Context, objectKey string, reader io.Read
 // Object is a seekable download, so callers can serve HTTP Range requests; the caller closes it.
 type Object struct {
 	io.ReadSeekCloser
-	Size         int64
 	LastModified time.Time
 }
 
@@ -92,7 +83,7 @@ func (s *S3Storage) Download(ctx context.Context, objectKey string) (*Object, er
 		obj.Close()
 		return nil, err
 	}
-	return &Object{ReadSeekCloser: obj, Size: info.Size, LastModified: info.LastModified}, nil
+	return &Object{ReadSeekCloser: obj, LastModified: info.LastModified}, nil
 }
 
 func (s *S3Storage) Delete(ctx context.Context, objectKey string) error {

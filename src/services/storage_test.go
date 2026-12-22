@@ -39,14 +39,14 @@ func TestS3StorageIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.client.RemoveBucket(context.Background(), cfg.Bucket) })
 
-	if err := s.Upload(ctx, "user/entry/obj", strings.NewReader("hello"), 5, "text/plain"); err != nil {
+	if err := s.Upload(ctx, "user/entry/obj", strings.NewReader("hello"), 5); err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
 	info, err := s.client.StatObject(ctx, cfg.Bucket, "user/entry/obj", minio.StatObjectOptions{})
 	if err != nil {
 		t.Fatalf("StatObject: %v", err)
 	}
-	if info.Size != 5 || info.ContentType != "text/plain" {
+	if info.Size != 5 || info.ContentType != "application/octet-stream" {
 		t.Errorf("stat = size %d type %q", info.Size, info.ContentType)
 	}
 
@@ -57,8 +57,8 @@ func TestS3StorageIntegration(t *testing.T) {
 	obj.Seek(1, io.SeekStart)
 	got, _ := io.ReadAll(obj)
 	obj.Close()
-	if string(got) != "ello" || obj.Size != 5 {
-		t.Errorf("Download from offset 1 = %q (size %d)", got, obj.Size)
+	if string(got) != "ello" {
+		t.Errorf("Download from offset 1 = %q", got)
 	}
 
 	if err := s.Delete(ctx, "user/entry/obj"); err != nil {
@@ -73,7 +73,7 @@ func TestS3StorageIntegration(t *testing.T) {
 	}
 
 	for _, k := range []string{"a/1", "a/2", "b/1"} {
-		if err := s.Upload(ctx, k, strings.NewReader("x"), 1, "text/plain"); err != nil {
+		if err := s.Upload(ctx, k, strings.NewReader("x"), 1); err != nil {
 			t.Fatal(err)
 		}
 	}

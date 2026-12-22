@@ -2,10 +2,9 @@ package handlers
 
 import (
 	"cloud/src/models"
+	"cloud/src/services"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -15,17 +14,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const (
-	maxPreviewBytes = 256 * 1024
-	octetStream     = "application/octet-stream"
-)
+const maxPreviewBytes = 256 * 1024
 
 var errQuotaExceeded = errors.New("storage quota exceeded")
 
 // attachmentID accepts only the lowercase UUIDv7 form the app stores in its entry blobs.
 func attachmentID(c *gin.Context) (string, bool) {
 	id := c.Param("attachment_id")
-	if len(id) != 36 || !validRecordID(id) {
+	if !attachmentIDPattern.MatchString(id) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "attachment_id must be a lowercase UUIDv7"})
 		return "", false
 	}
@@ -116,7 +112,7 @@ func (h *Handler) UploadAttachment(c *gin.Context) {
 	}
 
 	key := newObjectKey(userID, id)
-	if err := h.Storage.Upload(ctx, key, c.Request.Body, size, octetStream); err != nil {
+	if err := h.Storage.Upload(ctx, key, c.Request.Body, size); err != nil {
 		h.deleteObjects([]string{key})
 		serverError(c, err)
 		return
@@ -194,7 +190,7 @@ func (h *Handler) UploadPreview(c *gin.Context) {
 	}
 
 	key := newObjectKey(userID, id)
-	if err := h.Storage.Upload(ctx, key, c.Request.Body, size, octetStream); err != nil {
+	if err := h.Storage.Upload(ctx, key, c.Request.Body, size); err != nil {
 		h.deleteObjects([]string{key})
 		serverError(c, err)
 		return
@@ -312,7 +308,7 @@ func (h *Handler) serveAttachment(c *gin.Context, keyColumn string) {
 	}
 	defer obj.Close()
 
-	c.Header("Content-Type", octetStream)
+	c.Header("Content-Type", "application/octet-stream")
 	http.ServeContent(c.Writer, c.Request, "", obj.LastModified, obj)
 }
 
@@ -358,9 +354,7 @@ func (h *Handler) DeleteAttachment(c *gin.Context) {
 }
 
 func newObjectKey(userID, attachmentID string) string {
-	randomBytes := make([]byte, 16)
-	rand.Read(randomBytes)
-	return userID + "/" + attachmentID + "/" + hex.EncodeToString(randomBytes)
+	return userID + "/" + attachmentID + "/" + services.RandomHex(16)
 }
 
 // Detached ctx: cleanup must outlive a cancelled request.

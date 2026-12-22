@@ -29,7 +29,7 @@ type Settings struct {
 type Handler struct {
 	DB       *sql.DB
 	Auth     *services.AuthService
-	Storage  services.BlobStorage
+	Storage  *services.S3Storage
 	Mailer   services.Mailer
 	Emails   *services.EmailCatalog
 	Settings Settings
@@ -38,7 +38,7 @@ type Handler struct {
 	labelLimit *middleware.RateLimiter
 }
 
-func NewHandler(db *sql.DB, auth *services.AuthService, storage services.BlobStorage, mailer services.Mailer, emails *services.EmailCatalog, settings Settings) *Handler {
+func NewHandler(db *sql.DB, auth *services.AuthService, storage *services.S3Storage, mailer services.Mailer, emails *services.EmailCatalog, settings Settings) *Handler {
 	return &Handler{
 		DB:         db,
 		Auth:       auth,

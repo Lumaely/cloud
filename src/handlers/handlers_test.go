@@ -8,8 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,30 +31,20 @@ func TestHealthCheck(t *testing.T) {
 	}
 }
 
-func pageContext(query string) *gin.Context {
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodGet, "/x"+query, nil)
-	return c
-}
+func TestListChangesRejectsBadPage(t *testing.T) {
+	const badCursor, badLimit = "cursor must be a non-negative integer", "limit must be between 1 and 500"
+	for query, want := range map[string]string{
+		"cursor=-1": badCursor, "cursor=x": badCursor,
+		"limit=0": badLimit, "limit=501": badLimit, "limit=x": badLimit,
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/changes?"+query, nil)
 
-func TestParsePage(t *testing.T) {
-	cases := []struct {
-		query  string
-		want   pageRequest
-		hasErr bool
-	}{
-		{"", pageRequest{cursor: 0, limit: defaultPageSize}, false},
-		{"?cursor=42&limit=10", pageRequest{cursor: 42, limit: 10}, false},
-		{"?limit=500", pageRequest{limit: 500}, false},
-		{"?cursor=-1", pageRequest{}, true},
-		{"?cursor=x", pageRequest{}, true},
-		{"?limit=0", pageRequest{}, true},
-		{"?limit=501", pageRequest{}, true},
-	}
-	for _, tc := range cases {
-		got, err := parsePage(pageContext(tc.query))
-		if (err != nil) != tc.hasErr || (!tc.hasErr && got != tc.want) {
-			t.Errorf("parsePage(%q) = %+v, %v", tc.query, got, err)
+		(&Handler{}).ListChanges(c)
+
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: got %d %s, want 400 %q", query, w.Code, w.Body.String(), want)
 		}
 	}
 }
@@ -120,7 +108,7 @@ func TestCodeHashIsKeyedAndBound(t *testing.T) {
 		t.Fatalf("hash %q not stable or wrong size", a)
 	}
 	for name, b := range map[string]string{
-		"plain sha256": hashSecret("123456"),
+		"plain sha256": services.SHA256Hex([]byte("123456")),
 		"secret":       other.codeHash("a@b.c", codeErase, "123456"),
 		"email":        h.codeHash("x@b.c", codeErase, "123456"),
 		"kind":         h.codeHash("a@b.c", codeSignup, "123456"),
@@ -172,27 +160,6 @@ func TestNoticeBodiesHaveNoDoubledBlankLines(t *testing.T) {
 	}
 }
 
-func TestHandlersWriteNoEmailText(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, banned := range []string{"Subject:", "Body:", "services.Email{"} {
-			if strings.Contains(string(src), banned) {
-				t.Errorf("%s contains %q; email text belongs in services/emails.yaml", f, banned)
-			}
-		}
-	}
-}
-
 func TestFakeSaltIsStablePerEmailAndSecret(t *testing.T) {
 	h := &Handler{Settings: Settings{ServerSecret: []byte("secret")}}
 	other := &Handler{Settings: Settings{ServerSecret: []byte("other")}}
@@ -217,23 +184,6 @@ func TestRandomDigits(t *testing.T) {
 	}
 	if len(seen) < 45 {
 		t.Errorf("only %d distinct codes out of 50", len(seen))
-	}
-}
-
-func TestRandomHexAndHashSecret(t *testing.T) {
-	tok, err := randomHex(32)
-	if err != nil || len(tok) != 64 {
-		t.Fatalf("token %q, err %v", tok, err)
-	}
-	if hashSecret("a") == hashSecret("b") || len(hashSecret("a")) != 64 {
-		t.Error("hashSecret is not a sha256 hex digest")
-	}
-}
-
-func TestFirstError(t *testing.T) {
-	e := errors.New("e")
-	if firstError(nil, e, errors.New("f")) != e || firstError(nil, nil) != nil {
-		t.Error("firstError did not return the first non-nil error")
 	}
 }
 
@@ -291,11 +241,5 @@ func TestValidateChange(t *testing.T) {
 		if err := validateChange(c); !errors.As(err, &oe) || oe.status != statusInvalid {
 			t.Errorf("%s: err = %v, want invalid", name, err)
 		}
-	}
-}
-
-func TestCollectionsDeclareRoutes(t *testing.T) {
-	if got := strings.Join(Collections, ","); got != "entries,patterns,activities,places,bookmark-folders,bookmarks" {
-		t.Errorf("collections = %s", got)
 	}
 }

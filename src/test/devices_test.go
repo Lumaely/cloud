@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud/src/handlers"
 	"cloud/src/models"
 )
 
@@ -296,8 +295,8 @@ func TestIntegrationDeviceSessionWithoutExpiryStaysValid(t *testing.T) {
 }
 
 func TestIntegrationDeviceSelfHostedSessionNeverExpires(t *testing.T) {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	a := s.register("solo@test.local")
+	s := newSelfHosted(t, "")
+	a, _ := s.pairFirst()
 	var expires sql.NullTime
 	if err := s.db.QueryRow(`SELECT expires_at FROM user_sessions WHERE user_id = $1`, a.userID).Scan(&expires); err != nil {
 		t.Fatal(err)
@@ -308,17 +307,13 @@ func TestIntegrationDeviceSelfHostedSessionNeverExpires(t *testing.T) {
 }
 
 func TestIntegrationPairSchema(t *testing.T) {
-	s := newStackMode(t, 0, handlers.ModeSelfHosted)
-	a := s.register("solo@test.local")
-	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, a.userID); err != nil {
-		t.Fatal(err)
-	}
-	b := s.register("two@test.local")
-	if _, err := s.db.Exec(`UPDATE users SET label = 'user0' WHERE user_id = $1`, b.userID); err == nil {
+	s := newSelfHosted(t, "")
+	a, _ := s.pairFirst()
+	if _, err := s.db.Exec(`
+		INSERT INTO users (label, auth_hash, recovery_auth_hash, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery)
+		SELECT label, auth_hash, recovery_auth_hash, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery FROM users
+	`); err == nil {
 		t.Error("duplicate label accepted")
-	}
-	if _, err := s.db.Exec(`UPDATE user_sessions SET device_secret_hash = 'h' WHERE user_id = $1`, a.userID); err != nil {
-		t.Fatal(err)
 	}
 
 	insert := `INSERT INTO pair_codes (user_id, label, lookup, proof_key, expires_at) VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes')`

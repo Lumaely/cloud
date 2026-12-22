@@ -126,7 +126,7 @@ func (s *stack) anyIP() string {
 }
 
 type paired struct {
-	models.PairFinishResponse
+	models.AuthResponse
 	authKey []byte
 }
 
@@ -139,7 +139,7 @@ func (s *stack) pairFirst() (*account, paired) {
 	expect(s.t, d.sayHello(), http.StatusOK)
 	w := d.finish(bundle(a))
 	expect(s.t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](s.t, w)
+	resp := decode[models.AuthResponse](s.t, w)
 	a.token, a.userID = resp.Token, resp.User.UserID
 	return a, paired{resp, a.authKey}
 }
@@ -177,7 +177,7 @@ func TestIntegrationPairFirstDevice(t *testing.T) {
 	a := &account{authKey: randomBytes(t, 32), recoveryKey: randomBytes(t, 32)}
 	w := d.finish(bundle(a))
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
+	resp := decode[models.AuthResponse](t, w)
 	if len(resp.DeviceSecret) != 32 || resp.User.Label == nil || *resp.User.Label != "user0" || resp.User.Email != nil ||
 		string(resp.Keys.WrappedKeyRecovery) != "wrapped-by-recovery" {
 		t.Fatalf("finish = %+v", resp)
@@ -209,7 +209,7 @@ func TestIntegrationPairSecondDevice(t *testing.T) {
 	expect(t, d.finish(nil), http.StatusBadRequest)
 	w := d.finish(map[string]any{"auth_key": a.authKey})
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
+	resp := decode[models.AuthResponse](t, w)
 	if resp.User.UserID != a.userID || len(resp.DeviceSecret) != 32 {
 		t.Fatalf("second device = %+v", resp)
 	}
@@ -258,7 +258,7 @@ func TestIntegrationPairWithRecoveryKey(t *testing.T) {
 	reset["recovery_auth_key"] = a.recoveryKey
 	w := d.finish(reset)
 	expect(t, w, http.StatusOK)
-	resp := decode[models.PairFinishResponse](t, w)
+	resp := decode[models.AuthResponse](t, w)
 	if string(resp.Keys.WrappedKeyPassword) != "new-wrap" {
 		t.Errorf("keys = %+v", resp.Keys)
 	}
@@ -274,7 +274,7 @@ func TestIntegrationPairRecoverySignsOutOtherDevices(t *testing.T) {
 	expect(t, d.sayHello(), http.StatusOK)
 	w := d.finish(map[string]any{"auth_key": a.authKey})
 	expect(t, w, http.StatusOK)
-	second := decode[models.PairFinishResponse](t, w)
+	second := decode[models.AuthResponse](t, w)
 
 	code, _ = s.issue("user0", false)
 	d = s.device(code, "")
@@ -285,9 +285,9 @@ func TestIntegrationPairRecoverySignsOutOtherDevices(t *testing.T) {
 		"kdf_params": map[string]any{"alg": "argon2id"}, "wrapped_key_password": []byte("new-wrap"),
 	})
 	expect(t, w, http.StatusOK)
-	third := decode[models.PairFinishResponse](t, w)
+	third := decode[models.AuthResponse](t, w)
 
-	for _, old := range []models.PairFinishResponse{first.PairFinishResponse, second} {
+	for _, old := range []models.AuthResponse{first.AuthResponse, second} {
 		expect(t, s.do(http.MethodGet, "/users/me", old.Token, nil), http.StatusUnauthorized)
 		expect(t, s.relogin("user0", old.DeviceSecret, newKey), http.StatusUnauthorized)
 	}
@@ -495,7 +495,9 @@ func TestIntegrationAccountSelfHostedRelogin(t *testing.T) {
 		t.Errorf("params = %+v", params)
 	}
 	ghost := decode[models.LoginParamsResponse](t, s.do(http.MethodPost, "/users/login/params", "", map[string]string{"label": "user9"}))
-	if len(ghost.KDFSalt) != 16 {
+	mac := hmac.New(sha256.New, []byte("test-secret"))
+	mac.Write([]byte("kdf-salt:label:user9"))
+	if !bytes.Equal(ghost.KDFSalt, mac.Sum(nil)[:16]) {
 		t.Errorf("fake params = %+v", ghost)
 	}
 
@@ -549,7 +551,7 @@ func TestIntegrationDeviceSelfHostedSessionsUncapped(t *testing.T) {
 
 func TestIntegrationAccountSelfHostedHasNoEmailRoutes(t *testing.T) {
 	s := newSelfHosted(t, "")
-	for _, path := range []string{"/users/recover/start", "/users/recover/finish", "/users/register", "/users/erase/request"} {
+	for _, path := range []string{"/users/recover/start", "/users/recover/finish", "/users/register", "/users/register/start", "/users/erase/request", "/users/erase/confirm"} {
 		expect(t, s.do(http.MethodPost, path, "", map[string]any{}), http.StatusNotFound)
 	}
 }

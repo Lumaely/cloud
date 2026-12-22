@@ -87,6 +87,7 @@ func TestIntegrationAttachmentValidation(t *testing.T) {
 	a := s.register("badfiles@test.local")
 
 	expect(t, s.upload(a.token, "/attachments/not-a-uuid", "x"), http.StatusBadRequest)
+	expect(t, s.upload(a.token, "/attachments/"+dayID(t), "x"), http.StatusBadRequest)
 	expect(t, s.upload(a.token, "/attachments/"+strings.ToUpper(uuidV7(t)), "x"), http.StatusBadRequest)
 	expect(t, s.upload(a.token, "/attachments/"+uuidV7(t), ""), http.StatusBadRequest)
 

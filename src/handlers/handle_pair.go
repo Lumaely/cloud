@@ -2,15 +2,15 @@ package handlers
 
 import (
 	"cloud/src/models"
+	"cloud/src/services"
+	"cmp"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Pairing protocol; src/docs/API.md "Pairing" is the reference for app implementations.
@@ -75,19 +74,15 @@ func PairProof(proofKey []byte, role, fingerprint string, appNonce, serverNonce 
 	return mac.Sum(nil)
 }
 
-func newPairCode() (string, error) {
-	b := make([]byte, pairCodeLength)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
+func newPairCode() string {
 	var sb strings.Builder
-	for i, v := range b {
+	for i, v := range services.RandomBytes(pairCodeLength) {
 		if i > 0 && i%4 == 0 {
 			sb.WriteByte('-')
 		}
 		sb.WriteByte(pairCodeAlphabet[v&31]) // 256 % 32 == 0: unbiased
 	}
-	return sb.String(), nil
+	return sb.String()
 }
 
 func (h *Handler) fingerprint() string {
@@ -148,10 +143,7 @@ func (h *Handler) IssuePairCode(ctx context.Context, userLabel string, newUser b
 		return "", "", time.Time{}, err
 	}
 
-	code, err = newPairCode()
-	if err != nil {
-		return "", "", time.Time{}, err
-	}
+	code = newPairCode()
 	lookup, proofKey := DerivePairKeys(code)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pair_codes WHERE label = $1`, label); err != nil {
 		return "", "", time.Time{}, err
@@ -208,11 +200,7 @@ func (h *Handler) PairHello(c *gin.Context) {
 		return
 	}
 
-	serverNonce := make([]byte, pairNonceLength)
-	if _, err := rand.Read(serverNonce); err != nil {
-		serverError(c, err)
-		return
-	}
+	serverNonce := services.RandomBytes(pairNonceLength)
 	resp := models.PairHelloResponse{
 		ServerNonce: serverNonce,
 		ServerProof: PairProof(code.proofKey, PairRoleServer, h.fingerprint(), req.AppNonce, serverNonce),
@@ -270,8 +258,12 @@ func (h *Handler) PairFinish(c *gin.Context) {
 		Scan(&userID, &authHash, &recoveryHash)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		userID, err = h.createPairedAccount(c, tx, code.label, req)
-		if err != nil || userID == "" {
+		if err := cmp.Or(validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial), validateRecoveryMaterial(req.RecoveryMaterial)); err != nil {
+			badRequest(c, err)
+			return
+		}
+		var ok bool
+		if userID, ok = h.createAccount(c, tx, "label", code.label, req.AuthKey, req.KeyMaterial, req.RecoveryMaterial); !ok {
 			return
 		}
 	case err != nil:
@@ -287,26 +279,13 @@ func (h *Handler) PairFinish(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		serverError(c, err)
-		return
-	}
-	token, err := h.createDeviceSession(ctx, tx, userID, req.Device, hashDeviceSecret(secret), req.Lookup)
+	secret := services.RandomBytes(32)
+	token, err := h.createSession(ctx, tx, userID, req.Device, services.SHA256Hex(secret), req.Lookup)
 	if err != nil {
 		serverError(c, err)
 		return
 	}
-	user, keys, err := loadAccount(ctx, tx, userID)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		serverError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, models.PairFinishResponse{Token: token, DeviceSecret: secret, User: user, Keys: keys})
+	sendSession(c, tx, userID, models.AuthResponse{Token: token, DeviceSecret: secret}, http.StatusOK)
 }
 
 // failPairAttempt counts one failure and commits it; the 5th burns the code.
@@ -322,42 +301,6 @@ func (h *Handler) failPairAttempt(c *gin.Context, tx *sql.Tx, codeID, msg string
 	c.JSON(http.StatusUnauthorized, gin.H{"error": msg})
 }
 
-// createPairedAccount registers the first device's key bundle under label. It returns "" once it answered.
-func (h *Handler) createPairedAccount(c *gin.Context, tx *sql.Tx, label string, req models.PairFinishRequest) (string, error) {
-	keys := models.KeyMaterial{KDFSalt: req.KDFSalt, KDFParams: req.KDFParams, WrappedKeyPassword: req.WrappedKeyPassword}
-	recovery := models.RecoveryMaterial{RecoveryAuthKey: req.RecoveryAuthKey, WrappedKeyRecovery: req.WrappedKeyRecovery}
-	if err := firstError(validateKey("auth_key", req.AuthKey), validateKeyMaterial(keys), validateRecoveryMaterial(recovery)); err != nil {
-		badRequest(c, err)
-		return "", nil
-	}
-	authHash, err := h.hashKey(req.AuthKey)
-	if err != nil {
-		serverError(c, err)
-		return "", err
-	}
-	recoveryHash, err := h.hashKey(req.RecoveryAuthKey)
-	if err != nil {
-		serverError(c, err)
-		return "", err
-	}
-	var userID string
-	err = tx.QueryRowContext(c.Request.Context(), `
-		INSERT INTO users (label, auth_hash, recovery_auth_hash, kdf_salt, kdf_params, wrapped_key_password, wrapped_key_recovery)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING user_id
-	`, label, authHash, recoveryHash, keys.KDFSalt, []byte(keys.KDFParams), keys.WrappedKeyPassword, recovery.WrappedKeyRecovery).Scan(&userID)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
-		return "", err
-	}
-	if err != nil {
-		serverError(c, err)
-		return "", err
-	}
-	return userID, nil
-}
-
 // provePairedAccount checks the diary password's auth_key, or the recovery key plus a new password bundle (signs out every device).
 // A wrong key counts as a failed attempt on the code.
 func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID, authHash, recoveryHash string, req models.PairFinishRequest) bool {
@@ -366,25 +309,24 @@ func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID,
 			badRequest(c, errors.New("auth_key or recovery_auth_key is required for an account with keys"))
 			return false
 		}
-		if !h.Auth.CheckPassword(encodeKey(req.AuthKey), authHash) {
+		if !h.Auth.CheckKey(req.AuthKey, authHash) {
 			h.failPairAttempt(c, tx, codeID, errInvalidPairKey)
 			return false
 		}
 		return true
 	}
 
-	keys := models.KeyMaterial{KDFSalt: req.KDFSalt, KDFParams: req.KDFParams, WrappedKeyPassword: req.WrappedKeyPassword}
-	if err := firstError(validateKey("recovery_auth_key", req.RecoveryAuthKey), validateKey("auth_key", req.AuthKey), validateKeyMaterial(keys)); err != nil {
+	if err := cmp.Or(validateKey("recovery_auth_key", req.RecoveryAuthKey), validateKey("auth_key", req.AuthKey), validateKeyMaterial(req.KeyMaterial)); err != nil {
 		badRequest(c, err)
 		return false
 	}
-	if !h.Auth.CheckPassword(encodeKey(req.RecoveryAuthKey), recoveryHash) {
+	if !h.Auth.CheckKey(req.RecoveryAuthKey, recoveryHash) {
 		h.failPairAttempt(c, tx, codeID, errInvalidPairKey)
 		return false
 	}
-	newHash, err := h.hashKey(req.AuthKey)
+	newHash, err := h.Auth.HashKey(req.AuthKey)
 	if err == nil {
-		err = setPasswordKeys(c.Request.Context(), tx, userID, newHash, keys)
+		err = setPasswordKeys(c.Request.Context(), tx, userID, newHash, req.KeyMaterial)
 	}
 	// A lost device must not outlive a recovery reset.
 	if err == nil {
@@ -397,40 +339,25 @@ func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID,
 	return true
 }
 
-func hashDeviceSecret(secret []byte) string {
-	sum := sha256.Sum256(secret)
-	return hex.EncodeToString(sum[:])
-}
-
-func (h *Handler) labelLoginParams(c *gin.Context) {
+func (h *Handler) LabelLoginParams(c *gin.Context) {
 	var req models.SelfHostedLoginParamsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)
 		return
 	}
-	var resp models.LoginParamsResponse
-	err := h.DB.QueryRowContext(c.Request.Context(), `SELECT kdf_salt, kdf_params FROM users WHERE label = $1`, req.Label).
-		Scan(&resp.KDFSalt, &resp.KDFParams)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.JSON(http.StatusOK, models.LoginParamsResponse{KDFSalt: h.fakeSalt("label:" + req.Label), KDFParams: json.RawMessage(defaultKDFParams)})
-		return
-	}
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
+	h.sendLoginParams(c, "label", req.Label, "label:"+req.Label)
 }
 
-// labelLogin gives a paired device a new token on its own session; a revoked device has no session left.
-func (h *Handler) labelLogin(c *gin.Context) {
+// LabelLogin gives a paired device a new token on its own session; a revoked device has no session left.
+func (h *Handler) LabelLogin(c *gin.Context) {
 	var req models.SelfHostedLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, err)
 		return
 	}
+	secretHash := services.SHA256Hex(req.DeviceSecret)
 	// Keyed by device secret too: guessing the password needs a real secret, and strangers can't lock a label out.
-	if !h.labelLimit.Allow(req.Label + "|" + hashDeviceSecret(req.DeviceSecret)) {
+	if !h.labelLimit.Allow(req.Label + "|" + secretHash) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many requests, try again later"})
 		return
 	}
@@ -441,9 +368,9 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		SELECT u.user_id, u.auth_hash, s.session_id
 		FROM users u JOIN user_sessions s ON s.user_id = u.user_id
 		WHERE u.label = $1 AND s.device_secret_hash = $2
-	`, req.Label, hashDeviceSecret(req.DeviceSecret)).Scan(&userID, &authHash, &sessionID)
+	`, req.Label, secretHash).Scan(&userID, &authHash, &sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		h.burnTime(req.AuthKey)
+		h.Auth.BurnTime(req.AuthKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidLabel})
 		return
 	}
@@ -451,16 +378,12 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	if !h.Auth.CheckPassword(encodeKey(req.AuthKey), authHash) {
+	if !h.Auth.CheckKey(req.AuthKey, authHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidLabel})
 		return
 	}
 
-	rawToken, tokenHash, err := h.Auth.GenerateSessionToken()
-	if err != nil {
-		serverError(c, err)
-		return
-	}
+	token, tokenHash := h.Auth.NewSessionToken()
 	device := req.Device
 	if device == nil {
 		device = &models.Device{}
@@ -484,16 +407,7 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": errInvalidLabel})
 		return
 	}
-	user, keys, err := loadAccount(ctx, tx, userID)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		serverError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, models.AuthResponse{Token: rawToken, User: user, Keys: keys})
+	sendSession(c, tx, userID, models.AuthResponse{Token: token}, http.StatusOK)
 }
 
 // PairStatus is what became of one issued code, as the pairing screen sees it.

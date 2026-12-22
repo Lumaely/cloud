@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     -- NULL never expires (self-hosted).
     expires_at TIMESTAMPTZ NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    -- Refreshed at most every 5 minutes by middleware.LookupSession.
+    -- Refreshed at most every 5 minutes by AuthService.LookupSession.
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

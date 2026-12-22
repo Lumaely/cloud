@@ -45,11 +45,11 @@ func (s *stack) create(token, collection, id, blob string) models.Record {
 	return decode[models.Record](s.t, w)
 }
 
-func (s *stack) changes(token, query string) models.Page[models.Record] {
+func (s *stack) changes(token, query string) models.ChangesPage {
 	s.t.Helper()
 	w := s.do(http.MethodGet, "/changes"+query, token, nil)
 	expect(s.t, w, http.StatusOK)
-	return decode[models.Page[models.Record]](s.t, w)
+	return decode[models.ChangesPage](s.t, w)
 }
 
 func (s *stack) pushChanges(token string, changes []map[string]any) []models.ChangeResult {
@@ -189,6 +189,12 @@ func TestIntegrationRecordChangeFeed(t *testing.T) {
 	}
 	if empty := s.changes(a.token, "?cursor="+strconv.FormatInt(rest.NextCursor, 10)); len(empty.Items) != 0 || empty.NextCursor != rest.NextCursor {
 		t.Errorf("caught-up page = %+v", empty)
+	}
+	if all := s.changes(a.token, "?cursor=&limit="); len(all.Items) != 3 || all.HasMore {
+		t.Errorf("empty cursor and limit = %+v", all)
+	}
+	if all := s.changes(a.token, "?limit=500"); len(all.Items) != 3 {
+		t.Errorf("limit=500 = %+v", all)
 	}
 	expect(t, s.do(http.MethodGet, "/changes?limit=501", a.token, nil), http.StatusBadRequest)
 
