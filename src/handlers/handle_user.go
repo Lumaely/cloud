@@ -132,16 +132,16 @@ func (h *Handler) respondWithSession(c *gin.Context, tx *sql.Tx, userID string, 
 	ctx := c.Request.Context()
 	token, err := h.createSession(ctx, tx, userID, device)
 	if err != nil {
-		serverError(c, "Failed to create session")
+		serverError(c, err)
 		return false
 	}
 	user, keys, err := loadAccount(ctx, tx, userID)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return false
 	}
 	if err := tx.Commit(); err != nil {
-		serverError(c, "Transaction commit failed")
+		serverError(c, err)
 		return false
 	}
 	c.JSON(status, models.AuthResponse{Token: token, User: user, Keys: keys})
@@ -160,7 +160,7 @@ func (h *Handler) RegisterStart(c *gin.Context) {
 
 	var exists bool
 	if err := h.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)`, email).Scan(&exists); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
@@ -191,18 +191,18 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 
 	authHash, err := h.hashKey(req.AuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return
 	}
 	recoveryHash, err := h.hashKey(req.RecoveryAuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return
 	}
 	ctx := c.Request.Context()
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -213,14 +213,14 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 		if errors.Is(err, errCodeInvalid) {
 			// Commit keeps the failed attempt counted.
 			if err := tx.Commit(); err != nil {
-				serverError(c, "Transaction commit failed")
+				serverError(c, err)
 				return
 			}
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired code"})
 			return
 		}
 		if err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 	}
@@ -239,7 +239,7 @@ func (h *Handler) RegisterUser(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "User already exists"})
 			return
 		}
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	h.respondWithSession(c, tx, userID, req.Device, http.StatusCreated)
@@ -266,7 +266,7 @@ func (h *Handler) LoginParams(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, resp)
@@ -299,7 +299,7 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if !h.Auth.CheckPassword(encodeKey(req.AuthKey), authHash) {
@@ -309,7 +309,7 @@ func (h *Handler) Login(c *gin.Context) {
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -338,7 +338,7 @@ func (h *Handler) RecoverStart(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if !h.Auth.CheckPassword(encodeKey(req.RecoveryAuthKey), recoveryHash) {
@@ -348,11 +348,11 @@ func (h *Handler) RecoverStart(c *gin.Context) {
 
 	token, err := randomHex(32)
 	if err != nil {
-		serverError(c, "Failed to create recovery token")
+		serverError(c, err)
 		return
 	}
 	if err := storeChallenge(ctx, h.DB, userID, challengeRecovery, token); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, models.RecoverStartResponse{RecoveryToken: token, WrappedKeyRecovery: wrapped})
@@ -370,14 +370,14 @@ func (h *Handler) RecoverFinish(c *gin.Context) {
 	}
 	authHash, err := h.hashKey(req.AuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return
 	}
 
 	ctx := c.Request.Context()
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -393,16 +393,16 @@ func (h *Handler) RecoverFinish(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
 	if err := setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1`, userID); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if h.respondWithSession(c, tx, userID, req.Device, http.StatusOK) {
@@ -439,7 +439,7 @@ func (h *Handler) GetUserProfile(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, user)
@@ -448,7 +448,7 @@ func (h *Handler) GetUserProfile(c *gin.Context) {
 func (h *Handler) GetKeys(c *gin.Context) {
 	_, keys, err := loadAccount(c.Request.Context(), h.DB, c.GetString("userID"))
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, keys)
@@ -473,7 +473,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	userID := c.GetString("userID")
 	var currentHash string
 	if err := h.DB.QueryRowContext(ctx, `SELECT auth_hash FROM users WHERE user_id = $1`, userID).Scan(&currentHash); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if !h.Auth.CheckPassword(encodeKey(req.CurrentAuthKey), currentHash) {
@@ -487,36 +487,36 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	}
 	authHash, err := h.hashKey(req.AuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return
 	}
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
 
 	if err := setPasswordKeys(ctx, tx, userID, authHash, req.KeyMaterial); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if req.Recovery != nil {
 		if err := h.setRecoveryKeys(ctx, tx, userID, *req.Recovery); err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 	}
 	if req.SignOutOtherDevices {
 		_, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1 AND session_id <> $2`, userID, c.GetString("sessionID"))
 		if err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		serverError(c, "Transaction commit failed")
+		serverError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -535,7 +535,7 @@ func (h *Handler) SignOutAllDevices(c *gin.Context) {
 	ctx := c.Request.Context()
 	userID := c.GetString("userID")
 	if _, err := h.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = $1`, userID); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -552,7 +552,7 @@ func (h *Handler) ListSessions(c *gin.Context) {
 		ORDER BY last_seen_at DESC, created_at DESC
 	`, c.GetString("userID"), c.GetString("sessionID"))
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	defer rows.Close()
@@ -561,13 +561,13 @@ func (h *Handler) ListSessions(c *gin.Context) {
 	for rows.Next() {
 		var s models.Session
 		if err := rows.Scan(&s.SessionID, &s.DeviceName, &s.Platform, &s.CreatedAt, &s.LastSeenAt, &s.Current); err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 		sessions = append(sessions, s)
 	}
 	if err := rows.Err(); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, sessions)
@@ -582,7 +582,7 @@ func (h *Handler) SignOutDevice(c *gin.Context) {
 	res, err := h.DB.ExecContext(c.Request.Context(), `DELETE FROM user_sessions WHERE session_id = $1 AND user_id = $2`,
 		sessionID, c.GetString("userID"))
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if rows, err := res.RowsAffected(); err != nil || rows == 0 {
@@ -598,13 +598,13 @@ func (h *Handler) DeleteUserProfile(c *gin.Context) {
 
 	// Objects first: a storage failure keeps the account so the client can retry.
 	if err := h.Storage.DeletePrefix(ctx, userID+"/"); err != nil {
-		serverError(c, "Storage delete error")
+		serverError(c, err)
 		return
 	}
 
 	res, err := h.DB.ExecContext(ctx, `DELETE FROM users WHERE user_id = $1`, userID)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if rows, err := res.RowsAffected(); err != nil || rows == 0 {
@@ -621,7 +621,7 @@ func (h *Handler) DeleteUserProfile(c *gin.Context) {
 func (h *Handler) GetStorage(c *gin.Context) {
 	used, err := storageUsed(c.Request.Context(), h.DB, c.GetString("userID"))
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, models.StorageUsage{UsedBytes: used, QuotaBytes: h.Settings.StorageQuota})
@@ -639,23 +639,23 @@ func (h *Handler) ResetDiary(c *gin.Context) {
 
 	// Objects first: a storage failure leaves the diary intact so the client can retry.
 	if err := h.Storage.DeletePrefix(ctx, userID+"/"); err != nil {
-		serverError(c, "Storage delete error")
+		serverError(c, err)
 		return
 	}
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
 
 	keys, err := eraseDiaryRows(ctx, tx, userID)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		serverError(c, "Transaction commit failed")
+		serverError(c, err)
 		return
 	}
 	h.deleteObjects(keys)
@@ -712,13 +712,13 @@ func (h *Handler) EraseRequest(c *gin.Context) {
 	err := h.DB.QueryRowContext(ctx, `SELECT 1 FROM users WHERE email = $1`, email).Scan(new(int))
 	known := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	// Unknown addresses claim a slot too and the send runs after the answer: timing and status never reveal an account.
 	code, err := h.claimCode(ctx, email, codeErase)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if known && code != "" {
@@ -753,14 +753,14 @@ func (h *Handler) EraseConfirm(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
 	// The code is consumed inside tx: a later failure rolls back and leaves it usable.
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -769,24 +769,24 @@ func (h *Handler) EraseConfirm(c *gin.Context) {
 	if errors.Is(err, errCodeInvalid) {
 		// Commit keeps the failed attempt counted.
 		if err := tx.Commit(); err != nil {
-			serverError(c, "Transaction commit failed")
+			serverError(c, err)
 			return
 		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired code"})
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
 	authHash, err := h.hashKey(req.AuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return
 	}
 	if err := h.Storage.DeletePrefix(ctx, userID+"/"); err != nil {
-		serverError(c, "Storage delete error")
+		serverError(c, err)
 		return
 	}
 
@@ -806,7 +806,7 @@ func (h *Handler) EraseConfirm(c *gin.Context) {
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 	}

@@ -204,13 +204,13 @@ func (h *Handler) PairHello(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
 	serverNonce := make([]byte, pairNonceLength)
 	if _, err := rand.Read(serverNonce); err != nil {
-		serverError(c, "Failed to create nonce")
+		serverError(c, err)
 		return
 	}
 	resp := models.PairHelloResponse{
@@ -223,7 +223,7 @@ func (h *Handler) PairHello(c *gin.Context) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	default:
 		resp.HasKeys = true
@@ -245,7 +245,7 @@ func (h *Handler) PairFinish(c *gin.Context) {
 	ctx := c.Request.Context()
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -256,7 +256,7 @@ func (h *Handler) PairFinish(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	want := PairProof(code.proofKey, PairRoleClient, h.fingerprint(), req.AppNonce, req.ServerNonce)
@@ -275,7 +275,7 @@ func (h *Handler) PairFinish(c *gin.Context) {
 			return
 		}
 	case err != nil:
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	default:
 		if !h.provePairedAccount(c, tx, code.id, userID, authHash, recoveryHash, req) {
@@ -284,26 +284,26 @@ func (h *Handler) PairFinish(c *gin.Context) {
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pair_codes WHERE pair_code_id = $1`, code.id); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
-		serverError(c, "Failed to create device secret")
+		serverError(c, err)
 		return
 	}
 	token, err := h.createDeviceSession(ctx, tx, userID, req.Device, hashDeviceSecret(secret), req.Lookup)
 	if err != nil {
-		serverError(c, "Failed to create session")
+		serverError(c, err)
 		return
 	}
 	user, keys, err := loadAccount(ctx, tx, userID)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		serverError(c, "Transaction commit failed")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, models.PairFinishResponse{Token: token, DeviceSecret: secret, User: user, Keys: keys})
@@ -316,7 +316,7 @@ func (h *Handler) failPairAttempt(c *gin.Context, tx *sql.Tx, codeID, msg string
 		err = tx.Commit()
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusUnauthorized, gin.H{"error": msg})
@@ -332,12 +332,12 @@ func (h *Handler) createPairedAccount(c *gin.Context, tx *sql.Tx, label string, 
 	}
 	authHash, err := h.hashKey(req.AuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return "", err
 	}
 	recoveryHash, err := h.hashKey(req.RecoveryAuthKey)
 	if err != nil {
-		serverError(c, "Failed to hash key")
+		serverError(c, err)
 		return "", err
 	}
 	var userID string
@@ -352,7 +352,7 @@ func (h *Handler) createPairedAccount(c *gin.Context, tx *sql.Tx, label string, 
 		return "", err
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return "", err
 	}
 	return userID, nil
@@ -391,7 +391,7 @@ func (h *Handler) provePairedAccount(c *gin.Context, tx *sql.Tx, codeID, userID,
 		_, err = tx.ExecContext(c.Request.Context(), `DELETE FROM user_sessions WHERE user_id = $1`, userID)
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return false
 	}
 	return true
@@ -416,7 +416,7 @@ func (h *Handler) labelLoginParams(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, resp)
@@ -448,7 +448,7 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if !h.Auth.CheckPassword(encodeKey(req.AuthKey), authHash) {
@@ -458,7 +458,7 @@ func (h *Handler) labelLogin(c *gin.Context) {
 
 	rawToken, tokenHash, err := h.Auth.GenerateSessionToken()
 	if err != nil {
-		serverError(c, "Failed to create session")
+		serverError(c, err)
 		return
 	}
 	device := req.Device
@@ -467,7 +467,7 @@ func (h *Handler) labelLogin(c *gin.Context) {
 	}
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -477,7 +477,7 @@ func (h *Handler) labelLogin(c *gin.Context) {
 		WHERE session_id = $1
 	`, sessionID, tokenHash, device.Name, device.Platform)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
@@ -486,11 +486,11 @@ func (h *Handler) labelLogin(c *gin.Context) {
 	}
 	user, keys, err := loadAccount(ctx, tx, userID)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		serverError(c, "Transaction commit failed")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, models.AuthResponse{Token: rawToken, User: user, Keys: keys})

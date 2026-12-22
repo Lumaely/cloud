@@ -82,6 +82,7 @@ func TestValidateKeyMaterial(t *testing.T) {
 	cases := map[string]func(*models.KeyMaterial){
 		"short salt":     func(k *models.KeyMaterial) { k.KDFSalt = []byte{1} },
 		"params array":   func(k *models.KeyMaterial) { k.KDFParams = json.RawMessage(`[]`) },
+		"params null":    func(k *models.KeyMaterial) { k.KDFParams = json.RawMessage(`null`) },
 		"params invalid": func(k *models.KeyMaterial) { k.KDFParams = json.RawMessage(`{`) },
 		"empty wrapped":  func(k *models.KeyMaterial) { k.WrappedKeyPassword = nil },
 		"huge wrapped":   func(k *models.KeyMaterial) { k.WrappedKeyPassword = make([]byte, maxWrappedKey+1) },

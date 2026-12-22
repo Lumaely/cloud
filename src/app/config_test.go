@@ -5,6 +5,8 @@ import (
 	"cloud/src/services"
 	"reflect"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var configEnvKeys = []string{
@@ -161,10 +163,16 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 }
 
 func TestPostgresDSN(t *testing.T) {
-	cfg := Config{DBHost: "h", DBPort: "1", DBUser: "u", DBPassword: "p", DBName: "n"}
-	const want = "host=h port=1 user=u password=p dbname=n sslmode=disable"
-	if got := cfg.PostgresDSN(); got != want {
-		t.Errorf("PostgresDSN() = %q, want %q", got, want)
+	for _, password := range []string{"p", "with space", `back\slash`, "a@b:c/d?e#f%20", "quo'te$"} {
+		cfg := Config{DBHost: "h", DBPort: "1", DBUser: "u", DBPassword: password, DBName: "Lumaely-db"}
+		got, err := pgx.ParseConfig(cfg.PostgresDSN())
+		if err != nil {
+			t.Errorf("password %q: %v", password, err)
+			continue
+		}
+		if got.Host != "h" || got.Port != 1 || got.User != "u" || got.Password != password || got.Database != "Lumaely-db" || got.TLSConfig != nil {
+			t.Errorf("password %q parsed as %s:%d %s %q %s", password, got.Host, got.Port, got.User, got.Password, got.Database)
+		}
 	}
 }
 

@@ -160,7 +160,7 @@ func (h *Handler) ListChanges(c *gin.Context) {
 	// One snapshot: items, total and diary_epoch must describe the same diary, even during a reset.
 	tx, err := h.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		serverError(c, "Transaction initiation failed")
+		serverError(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -172,7 +172,7 @@ func (h *Handler) ListChanges(c *gin.Context) {
 		LIMIT $3
 	`, userID, p.cursor, p.limit+1)
 	if err != nil {
-		serverError(c, "Database query failed")
+		serverError(c, err)
 		return
 	}
 	defer rows.Close()
@@ -181,19 +181,19 @@ func (h *Handler) ListChanges(c *gin.Context) {
 	for rows.Next() {
 		rec, err := scanRecord(rows)
 		if err != nil {
-			serverError(c, "Failed to parse records")
+			serverError(c, err)
 			return
 		}
 		items = append(items, rec)
 	}
 	if err := rows.Err(); err != nil {
-		serverError(c, "Failed to parse records")
+		serverError(c, err)
 		return
 	}
 
 	page, err := pageMeta(ctx, tx, "records", userID, p, items, func(rec models.Record) int64 { return rec.Seq })
 	if err != nil {
-		serverError(c, "Database query failed")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, page)
@@ -267,8 +267,7 @@ func (h *Handler) respondToChange(c *gin.Context, ch models.Change) {
 	case errors.As(err, &oe):
 		c.JSON(http.StatusBadRequest, gin.H{"error": oe.msg})
 	case err != nil:
-		log.Printf("change %s/%s failed: %v", ch.Collection, ch.ID, err)
-		serverError(c, "Database error")
+		serverError(c, err)
 	case status == statusDeleted:
 		c.Status(http.StatusNoContent)
 	case status == statusCreated:

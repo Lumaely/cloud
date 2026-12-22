@@ -107,7 +107,7 @@ func (h *Handler) UploadAttachment(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "Attachment already exists"})
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	if err := h.checkQuota(ctx, h.DB, userID, size); err != nil {
@@ -118,7 +118,7 @@ func (h *Handler) UploadAttachment(c *gin.Context) {
 	key := newObjectKey(userID, id)
 	if err := h.Storage.Upload(ctx, key, c.Request.Body, size, octetStream); err != nil {
 		h.deleteObjects([]string{key})
-		serverError(c, "Storage upload error")
+		serverError(c, err)
 		return
 	}
 
@@ -196,7 +196,7 @@ func (h *Handler) UploadPreview(c *gin.Context) {
 	key := newObjectKey(userID, id)
 	if err := h.Storage.Upload(ctx, key, c.Request.Body, size, octetStream); err != nil {
 		h.deleteObjects([]string{key})
-		serverError(c, "Storage upload error")
+		serverError(c, err)
 		return
 	}
 	err := h.inTx(ctx, func(tx *sql.Tx) error {
@@ -227,15 +227,14 @@ func (h *Handler) respondUploadError(c *gin.Context, err error) {
 	case errors.Is(err, errPreviewTooLarge):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	default:
-		log.Printf("attachment upload failed: %v", err)
-		serverError(c, "Database error")
+		serverError(c, err)
 	}
 }
 
 func (h *Handler) respondAttachment(c *gin.Context, userID, id string) {
 	a, err := loadAttachment(c.Request.Context(), h.DB, userID, id)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, a)
@@ -259,7 +258,7 @@ func (h *Handler) ListAttachments(c *gin.Context) {
 		WHERE user_id = $1 ORDER BY created_at ASC, attachment_id ASC
 	`, c.GetString("userID"))
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	defer rows.Close()
@@ -267,13 +266,13 @@ func (h *Handler) ListAttachments(c *gin.Context) {
 	for rows.Next() {
 		var a models.Attachment
 		if err := rows.Scan(&a.AttachmentID, &a.SizeBytes, &a.PreviewSizeBytes, &a.CreatedAt); err != nil {
-			serverError(c, "Database error")
+			serverError(c, err)
 			return
 		}
 		list = append(list, a)
 	}
 	if err := rows.Err(); err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, list)
@@ -302,13 +301,13 @@ func (h *Handler) serveAttachment(c *gin.Context, keyColumn string) {
 		return
 	}
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 
 	obj, err := h.Storage.Download(c.Request.Context(), objectKey.String)
 	if err != nil {
-		serverError(c, "Storage download error")
+		serverError(c, err)
 		return
 	}
 	defer obj.Close()
@@ -352,8 +351,7 @@ func (h *Handler) DeleteAttachment(c *gin.Context) {
 	case errors.Is(err, errAttachmentMissing):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Attachment not found"})
 	case err != nil:
-		log.Printf("attachment delete failed: %v", err)
-		serverError(c, "Attachment delete failed")
+		serverError(c, err)
 	default:
 		c.Status(http.StatusNoContent)
 	}

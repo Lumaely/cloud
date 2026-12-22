@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -105,7 +106,7 @@ func validateKeyMaterial(k models.KeyMaterial) error {
 		return errors.New("kdf_salt must be 16 bytes")
 	}
 	var params map[string]any
-	if err := json.Unmarshal(k.KDFParams, &params); err != nil {
+	if err := json.Unmarshal(k.KDFParams, &params); err != nil || params == nil {
 		return errors.New("kdf_params must be a JSON object")
 	}
 	return validateWrapped("wrapped_key_password", k.WrappedKeyPassword)
@@ -129,6 +130,8 @@ func badRequest(c *gin.Context, err error) {
 	c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 }
 
-func serverError(c *gin.Context, msg string) {
-	c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+// serverError logs the cause and hides it from the client.
+func serverError(c *gin.Context, err error) {
+	log.Printf("%s %s failed: %v", c.Request.Method, c.FullPath(), err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal error"})
 }

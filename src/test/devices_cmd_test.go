@@ -39,6 +39,9 @@ func TestIntegrationDeviceListAndRevoke(t *testing.T) {
 		}
 	}
 
+	if err := app.RevokeDevice(ctx, s.db, "", "urn:uuid:33333333-3333-3333-3333-333333333333"); !errors.Is(err, app.ErrUnknownDevice) {
+		t.Errorf("revoke of an unknown URN id: %v", err)
+	}
 	var laptopID string
 	if err := s.db.QueryRow(`SELECT session_id FROM user_sessions WHERE device_name = 'Work laptop'`).Scan(&laptopID); err != nil {
 		t.Fatal(err)

@@ -1,8 +1,7 @@
 Lumaely · pair a device — hosted at diary.example.org
 
 [✓] Server running
-[✓] Reachable at https://diary.example.org
-[!] Couldn't confirm, check from your phone
+[!] Couldn't reach https://diary.example.org from here, check from your phone
 
 [ ] On your device: Lumaely → My own server
 [ ] Scan the code

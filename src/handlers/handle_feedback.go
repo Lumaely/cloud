@@ -29,7 +29,7 @@ func (h *Handler) SendFeedback(c *gin.Context) {
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''))
 	`, userID, req.Message, normalizeEmail(req.ContactEmail), req.AppVersion, req.Platform)
 	if err != nil {
-		serverError(c, "Database error")
+		serverError(c, err)
 		return
 	}
 	c.Status(http.StatusCreated)

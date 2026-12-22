@@ -47,9 +47,14 @@ main() {
 		)
 	fi
 
-	# /usr/local/bin when writable, else ~/.local/bin: no sudo prompt.
-	bin="${LUMAELY_BIN:-/usr/local/bin}"
-	[ -w "$bin" ] || bin="$HOME/.local/bin"
+	# Default: /usr/local/bin when writable, else ~/.local/bin, so no sudo prompt.
+	if [ -n "${LUMAELY_BIN:-}" ]; then
+		bin=$LUMAELY_BIN
+	elif [ -w /usr/local/bin ]; then
+		bin=/usr/local/bin
+	else
+		bin="$HOME/.local/bin"
+	fi
 	mkdir -p "$bin"
 	fetch lumaely "$bin/lumaely"
 	chmod 755 "$bin/lumaely"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -49,7 +50,8 @@ func AuthRequired(db *sql.DB, auth *services.AuthService) gin.HandlerFunc {
 		case errors.Is(err, ErrInvalidToken):
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired session"})
 		case err != nil:
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
+			log.Printf("session lookup failed: %v", err)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal error"})
 		default:
 			c.Set("userID", userID)
 			c.Set("sessionID", sessionID)

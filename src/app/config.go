@@ -4,6 +4,7 @@ import (
 	"cloud/src/handlers"
 	"cloud/src/services"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -135,8 +136,14 @@ func (c Config) PostgresDSN() string {
 	if c.DatabaseURL != "" {
 		return c.DatabaseURL
 	}
-	return fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-		c.DBHost, c.DBPort, c.DBUser, c.DBPassword, c.DBName)
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.DBUser, c.DBPassword),
+		Host:     net.JoinHostPort(c.DBHost, c.DBPort),
+		Path:     c.DBName,
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
 }
 
 func getEnv(key, fallback string) string {
