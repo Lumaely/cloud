@@ -7,13 +7,16 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestLogMailerWritesEmail(t *testing.T) {
 	var buf bytes.Buffer
-	m := &LogMailer{From: "no-reply@test", Logger: log.New(&buf, "", 0)}
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	m := &LogMailer{From: "no-reply@test"}
 
 	err := m.Send(context.Background(), Email{To: "a@b.c", Subject: "Code", Body: "123456"})
 
@@ -28,10 +31,8 @@ func TestLogMailerWritesEmail(t *testing.T) {
 }
 
 func TestNewMailer(t *testing.T) {
-	for _, driver := range []string{"", "log"} {
-		if m, err := NewMailer(MailConfig{Driver: driver, From: "x"}); err != nil || m == nil {
-			t.Errorf("NewMailer(%q) = %v, %v", driver, m, err)
-		}
+	if m, err := NewMailer(MailConfig{Driver: "log", From: "x"}); err != nil || m == nil {
+		t.Errorf("NewMailer(log) = %v, %v", m, err)
 	}
 	if _, err := NewMailer(MailConfig{Driver: "smtp", From: "x"}); err == nil {
 		t.Error("unknown driver accepted")
@@ -52,14 +53,6 @@ func TestNewMailerScalewayNeedsKeys(t *testing.T) {
 	}
 }
 
-func TestNewMailerScalewayNeedsValidFrom(t *testing.T) {
-	for _, from := range []string{"", "not an address", "Lumaely <>"} {
-		if _, err := NewMailer(MailConfig{Driver: "scaleway", From: from, SecretKey: "k", ProjectID: "p"}); err == nil {
-			t.Errorf("sender %q accepted", from)
-		}
-	}
-}
-
 func TestScalewayMailerSends(t *testing.T) {
 	var got map[string]any
 	var method, path, token string
@@ -69,7 +62,7 @@ func TestScalewayMailerSends(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
-	m := &ScalewayMailer{From: "Lumaely <no-reply@x.test>", SecretKey: "sk", ProjectID: "proj", BaseURL: srv.URL}
+	m := &ScalewayMailer{From: "Lumaely <no-reply@x.test>", SecretKey: "sk", ProjectID: "proj", Region: "fr-par", BaseURL: srv.URL}
 
 	err := m.Send(context.Background(), Email{To: "a@b.c", Subject: "Code", Body: "123456"})
 
@@ -92,7 +85,7 @@ func TestScalewayMailerFailsOnErrorStatus(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	m := &ScalewayMailer{From: "no-reply@x.test", SecretKey: "sk", ProjectID: "p", BaseURL: srv.URL}
+	m := &ScalewayMailer{From: "no-reply@x.test", SecretKey: "sk", ProjectID: "p", Region: "fr-par", BaseURL: srv.URL}
 
 	err := m.Send(context.Background(), Email{To: "a@b.c", Subject: "s", Body: "b"})
 

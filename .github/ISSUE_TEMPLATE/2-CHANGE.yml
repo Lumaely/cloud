@@ -39,8 +39,8 @@ body:
       label: Drafts
       description: Add any JSON payloads, database schema changes, or architecture diagrams here.
       placeholder: |
-        Request: GET /api/v1/media/upload-url
-        Response: { "url": "https://..." }
+        Request: PUT /entries/{id} { "version": 2, "blob": "..." }
+        Response: 409 { "error": "...", "current": { ... } }
 
   - type: checkboxes
     id: checklist

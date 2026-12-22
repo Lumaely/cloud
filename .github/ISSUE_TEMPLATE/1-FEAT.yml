@@ -10,8 +10,8 @@ body:
       description: Describe the feature using a user story.
       placeholder: |
         As a [client app / developer],
-        I want to [action, ex: upload media files to MinIO via a presigned URL],
-        So that [goal, ex: the Go API isn't bottlenecked by heavy file transfers].
+        I want to [action, ex: filter the attachment list by date],
+        So that [goal, ex: the app downloads only the files it is missing].
     validations:
       required: true
 
@@ -20,7 +20,7 @@ body:
     attributes:
       label: Proposed solution
       description: How do you see this feature working technically?
-      placeholder: "ex: Create a new GET /api/v1/media/upload-url endpoint that generates an S3 presigned URL using the MinIO Go SDK."
+      placeholder: "ex: Add an optional `since` query parameter to GET /attachments that filters on created_at."
     validations:
       required: true
 
@@ -30,8 +30,8 @@ body:
       label: Drafts
       description: Add any JSON payloads, database schema changes, or architecture diagrams here.
       placeholder: |
-        Request: GET /api/v1/media/upload-url
-        Response: { "url": "https://..." }
+        Request: GET /attachments?since=2026-01-01T00:00:00Z
+        Response: [{ "attachment_id": "...", "size_bytes": 1024 }]
 
   - type: checkboxes
     id: checklist

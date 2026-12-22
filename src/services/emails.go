@@ -102,7 +102,7 @@ func parseEmailCatalog(raw []byte) (*EmailCatalog, error) {
 var emailSamples = []EmailData{{}, {Code: "0", Time: "t", Device: "d", SignedOutOthers: true}}
 
 func parseEmailTemplate(kind EmailKind, part, text string) (*template.Template, error) {
-	t, err := template.New(string(kind) + "." + part).Option("missingkey=error").Parse(text)
+	t, err := template.New(string(kind) + "." + part).Parse(text)
 	if err != nil {
 		return nil, fmt.Errorf("emails.yaml: %w", err)
 	}

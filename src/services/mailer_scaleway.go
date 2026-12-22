@@ -14,8 +14,9 @@ import (
 // ScalewayMailer sends emails through Scaleway Transactional Email.
 type ScalewayMailer struct {
 	From, SecretKey, ProjectID, Region, BaseURL string
-	Client                                      *http.Client
 }
+
+var scalewayClient = &http.Client{Timeout: 10 * time.Second}
 
 type scalewayAddress struct {
 	Email string `json:"email"`
@@ -46,18 +47,7 @@ func (m *ScalewayMailer) Send(ctx context.Context, e Email) error {
 		return err
 	}
 
-	baseURL, region, client := m.BaseURL, m.Region, m.Client
-	if baseURL == "" {
-		baseURL = "https://api.scaleway.com"
-	}
-	if region == "" {
-		region = "fr-par"
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-
-	url := fmt.Sprintf("%s/transactional-email/v1alpha1/regions/%s/emails", baseURL, region)
+	url := fmt.Sprintf("%s/transactional-email/v1alpha1/regions/%s/emails", m.BaseURL, m.Region)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -65,7 +55,7 @@ func (m *ScalewayMailer) Send(ctx context.Context, e Email) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Auth-Token", m.SecretKey)
 
-	resp, err := client.Do(req)
+	resp, err := scalewayClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("scaleway mail: %w", err)
 	}
