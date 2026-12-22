@@ -157,7 +157,7 @@ Rules for a new migration:
 
 1. Create `src/db/migrations/NNNNN_short_name.sql` with the next 5-digit number.
 2. Write `-- +goose Up` with the change, and `-- +goose Down` with its inverse.
-3. Never edit or rename a migration once it is on `main`; fix it with a new one.
+3. Until the first release, edit `00001_baseline.sql` instead and recreate existing databases. After it, never edit or rename a migration on `main`; fix it with a new one.
 4. Test it with `src/scripts/apply_migration --local` against a test database, then `--dev`.
 
 ```sql
